@@ -64,7 +64,19 @@ Spring Boot serves the built PWA and the API on one port (`8080`). Presence, STO
 
 ## Quick start
 
-### Docker
+### Run the published image
+
+```powershell
+docker pull ghcr.io/coder02aniket/beam:1.00
+docker run --rm --name beam -p 8080:8080 `
+  -e APP_TOKEN_SECRET="replace-with-a-long-random-string" `
+  -v beam-data:/app/data `
+  ghcr.io/coder02aniket/beam:1.00
+```
+
+The public image is built for `linux/amd64` and `linux/arm64` by GitHub Actions and published to GitHub Container Registry. `latest` tracks the newest build on `main`, `1.00` is the current release tag, and short commit-tag images are published as well.
+
+### Build from source with Docker
 
 ```powershell
 docker build -t beam:local .
