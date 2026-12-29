@@ -1,0 +1,23 @@
+# Local development, IDE, state, and generated artifacts
+.git
+.gitignore
+.idea
+*.iml
+.terraform
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+terraform.tfvars
+deploy-terrafrom.tf
+docs
+*.md
+
+# Host-built or local runtime data
+data
+target
+**/node_modules
+frontend/dist
+src/main/resources/static
+**/*.log

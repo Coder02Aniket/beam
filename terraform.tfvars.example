@@ -1,0 +1,32 @@
+# Copy this file to terraform.tfvars and fill in the required values.
+# Terraform loads terraform.tfvars automatically when run from the repository root.
+
+location          = "eastasia"
+name_prefix       = "beam"
+ssh_public_key    = "ssh-ed25519 AAAA...replace-with-your-public-key you@example"
+admin_source_cidr = "203.0.113.10/32"
+
+# Free Azure hostname: <label>.<location>.cloudapp.azure.com.
+# Leave empty to disable. A custom domain_name takes precedence for Nginx.
+public_ip_dns_label = "tekina-share"
+
+# Optional custom domain. Create an A record pointing at the public_ip_address
+# output, then run certbot on the VM (see docs/AZURE-Deployment-Steps.md).
+# domain_name = "beam.example.com"
+
+# Existing Azure Container Registry that holds the Beam image.
+# Terraform reads this registry and grants the VM's managed identity AcrPull.
+acr_resource_group_name    = "rg-khub"
+acr_name                   = "aniketapps"
+container_image_repository = "beam-app"
+container_image_tag        = "1.00"
+
+# Defaults are sized for a personal single-instance deployment.
+vm_size         = "Standard_B2s"
+vm_disk_size_gb = 64
+transfer_ttl    = "24h"
+max_file_size   = "2GB"
+
+tags = {
+  project = "beam"
+}

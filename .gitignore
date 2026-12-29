@@ -1,0 +1,37 @@
+# Terraform state, plans, and local variables (contain generated secrets)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+terraform.tfvars
+crash.log
+
+# Local environment and private key material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Local runtime data: H2 database, relay files, and uploads
+data/
+*.log
+
+# Build output and dependencies
+target/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# IDE and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

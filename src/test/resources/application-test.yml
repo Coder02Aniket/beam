@@ -1,0 +1,33 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:beamtest;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+
+app:
+  storage:
+    path: target/test-storage
+  security:
+    token-secret: beam-integration-test-secret-not-for-production
+    token-ttl: 1h
+  transfer:
+    cleanup-interval-ms: 36000000
+    cleanup-initial-delay-ms: 36000000
+    max-file-size: 2GB
+  device:
+    cleanup-interval-ms: 36000000
+    cleanup-initial-delay-ms: 36000000
+  webrtc:
+    connect-timeout-ms: 3000
+    chunk-size: 65536
+
+logging:
+  level:
+    root: WARN
+    com.anike.beam: INFO
+    org.springframework.web.socket: WARN

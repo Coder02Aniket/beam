@@ -1,0 +1,82 @@
+spring:
+  application:
+    name: beam
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:h2:file:./data/beamdb}
+    driver-class-name: ${SPRING_DATASOURCE_DRIVER:org.h2.Driver}
+    username: ${SPRING_DATASOURCE_USERNAME:sa}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  servlet:
+    multipart:
+      max-file-size: ${APP_MAX_FILE_SIZE:2GB}
+      max-request-size: ${APP_MAX_REQUEST_SIZE:2050MB}
+      file-size-threshold: 1MB
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          no-cache: true
+          must-revalidate: true
+  mvc:
+    problemdetails:
+      enabled: false
+
+server:
+  port: ${PORT:8080}
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-exception: false
+    whitelabel:
+      enabled: false
+  tomcat:
+    max-swallow-size: -1
+  compression:
+    enabled: true
+    mime-types: text/html,text/css,application/javascript,application/json,image/svg+xml,text/plain
+    min-response-size: 1024
+
+app:
+  storage:
+    path: ${APP_STORAGE_PATH:./data/files}
+  transfer:
+    ttl: ${APP_TRANSFER_TTL:24h}
+    max-file-size: ${APP_MAX_FILE_SIZE:2GB}
+    max-text-length: 200000
+    max-targets: 32
+    cleanup-interval-ms: 300000
+    cleanup-initial-delay-ms: 60000
+  device:
+    offline-retention: 7d
+    cleanup-interval-ms: 900000
+    cleanup-initial-delay-ms: 120000
+  network:
+    # Only enable behind a reverse proxy that overwrites X-Forwarded-For.
+    trust-forwarded-headers: ${APP_TRUST_FORWARDED_HEADERS:false}
+    # Nearby means same subnet prefix, not same exact address. Home Wi-Fi is /24.
+    ipv4-prefix-length: ${APP_NETWORK_IPV4_PREFIX_LENGTH:24}
+    ipv6-prefix-length: ${APP_NETWORK_IPV6_PREFIX_LENGTH:64}
+  security:
+    token-secret: ${APP_TOKEN_SECRET:}
+    token-ttl: 30d
+  webrtc:
+    connect-timeout-ms: 3000
+    chunk-size: 65536
+    max-direct-file-bytes: 1073741824
+    ice-servers:
+      - urls:
+          - stun:stun.l.google.com:19302
+          - stun:stun1.l.google.com:19302
+
+logging:
+  level:
+    root: INFO
+    com.anike.beam: INFO
