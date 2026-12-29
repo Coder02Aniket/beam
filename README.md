@@ -52,6 +52,8 @@ flowchart LR
 
 Spring Boot serves the built PWA and the API on one port (`8080`). Presence, STOMP subscriptions, and WebRTC signaling are held in memory. When a direct transfer is not possible, the relay stores the payload on disk and delivers an inbox item over STOMP; files are streamed back only to the sender or a listed recipient.
 
+For a deep dive into every backend service, protocol, frontend module, Docker stage, and Azure component, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
 ## Stack
 
 | Layer | Choice |
@@ -274,7 +276,7 @@ frontend/src/
   lib/         delivery state mapping, formatting, clipboard
   realtime/    STOMP client
   webrtc/      peer manager and data-channel protocol
-docs/          Azure deployment guide and screenshots
+docs/          architecture guide, Azure deployment guide, and screenshots
 .github/workflows/   GitHub Actions image publishing to GHCR
 deploy-terrafrom.tf   Azure VM, networking, identity, and cloud-init
 Dockerfile            multi-stage PWA + Spring Boot image
