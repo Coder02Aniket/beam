@@ -12,6 +12,7 @@ Beam is a self-hosted sharing desk for your phones, laptops, and tablets. Open i
 ![Vite 7](https://img.shields.io/badge/Vite-7-646CFF?logo=vite&logoColor=white)
 ![PWA ready](https://img.shields.io/badge/PWA-ready-5A0FC8)
 ![Docker ready](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
+[![GHCR public image](https://img.shields.io/badge/GHCR-public_image-2496ED?logo=github&logoColor=white)](https://github.com/Coder02Aniket/beam/pkgs/container/beam)
 
 <p align="center">
   <img src="docs/screenshots/desktop.png" alt="Beam desktop interface with the device board, dispatch panel, sent list, and received tray" width="820">
@@ -64,17 +65,32 @@ Spring Boot serves the built PWA and the API on one port (`8080`). Presence, STO
 
 ## Quick start
 
-### Run the published image
+### Pull and run from GHCR
+
+The image is public, so no registry login or token is required. Pull it:
 
 ```powershell
 docker pull ghcr.io/coder02aniket/beam:1.00
+```
+
+Run it:
+
+```powershell
 docker run --rm --name beam -p 8080:8080 `
   -e APP_TOKEN_SECRET="replace-with-a-long-random-string" `
   -v beam-data:/app/data `
   ghcr.io/coder02aniket/beam:1.00
 ```
 
-The public image is built for `linux/amd64` and `linux/arm64` by GitHub Actions and published to GitHub Container Registry. `latest` tracks the newest build on `main`, `1.00` is the current release tag, and short commit-tag images are published as well.
+Open <http://localhost:8080>. On macOS or Linux, replace the PowerShell backticks with `\` line continuations.
+
+| Tag | Meaning |
+| --- | --- |
+| `1.00` | Current release tag, updated on pushes to `main` |
+| `latest` | Newest build from `main` |
+| `sha-<short>` | Immutable image for a specific commit |
+
+Images are built for `linux/amd64` and `linux/arm64` by GitHub Actions and published from [`.github/workflows/publish-ghcr.yml`](.github/workflows/publish-ghcr.yml). Browse published versions on the [GHCR package page](https://github.com/Coder02Aniket/beam/pkgs/container/beam).
 
 ### Build from source with Docker
 
@@ -86,9 +102,7 @@ docker run --rm --name beam -p 8080:8080 `
   beam:local
 ```
 
-Open <http://localhost:8080>. On macOS or Linux, replace the PowerShell backticks with `\` line continuations.
-
-The volume mounted at `/app/data` keeps the H2 database and relay files across restarts. Set `APP_TOKEN_SECRET` to a stable, random value; if it is omitted, Beam generates an ephemeral key on every start and existing device tokens stop working.
+Open <http://localhost:8080>. The volume mounted at `/app/data` keeps the H2 database and relay files across restarts for both the published image and a local build. Set `APP_TOKEN_SECRET` to a stable, random value; if it is omitted, Beam generates an ephemeral key on every start and existing device tokens stop working.
 
 ### Local development
 
@@ -261,6 +275,7 @@ frontend/src/
   realtime/    STOMP client
   webrtc/      peer manager and data-channel protocol
 docs/          Azure deployment guide and screenshots
+.github/workflows/   GitHub Actions image publishing to GHCR
 deploy-terrafrom.tf   Azure VM, networking, identity, and cloud-init
 Dockerfile            multi-stage PWA + Spring Boot image
 ```
