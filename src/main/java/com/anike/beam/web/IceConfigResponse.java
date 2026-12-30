@@ -9,6 +9,8 @@ public record IceConfigResponse(
         int chunkSize,
         long maxDirectFileBytes,
         long maxRelayFileBytes,
+        long maxTotalFileBytes,
+        int maxFilesPerTransfer,
         int maxTextLength,
         int maxTargets) {
 }

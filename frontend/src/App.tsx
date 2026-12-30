@@ -15,7 +15,7 @@ export default function App() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [mode, setMode] = useState<ComposeMode>('TEXT')
   const [text, setText] = useState('')
-  const [file, setFile] = useState<File | null>(null)
+  const [files, setFiles] = useState<File[]>([])
   const [sending, setSending] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [nameDraft, setNameDraft] = useState('')
@@ -86,8 +86,8 @@ export default function App() {
       notify('error', 'Write something to send.')
       return
     }
-    if (mode === 'FILE' && !file) {
-      notify('error', 'Choose a file to send.')
+    if (mode === 'FILE' && files.length === 0) {
+      notify('error', 'Choose at least one file to send.')
       return
     }
     setSending(true)
@@ -95,11 +95,11 @@ export default function App() {
     const ok =
       mode === 'TEXT'
         ? await beam.dispatch({ kind: 'TEXT', text }, recipientIds)
-        : await beam.dispatch({ kind: 'FILE', file: file as File }, recipientIds)
+        : await beam.dispatch({ kind: 'FILE', files }, recipientIds)
     setSending(false)
     if (ok) {
       setText('')
-      setFile(null)
+      setFiles([])
     }
   }
 
@@ -237,20 +237,22 @@ export default function App() {
             id="dispatch-title"
             index="02"
             title="Dispatch"
-            meta={mode === 'TEXT' ? 'Note' : 'File'}
+            meta={mode === 'TEXT' ? 'Note' : files.length > 1 ? `${files.length} files` : 'Files'}
           />
           <DispatchPanel
             mode={mode}
             onModeChange={setMode}
             text={text}
             onTextChange={setText}
-            file={file}
-            onFileChange={setFile}
+            files={files}
+            onFilesChange={setFiles}
             selectedNames={selectedNames}
             sending={sending}
             maxTextLength={ice.maxTextLength}
             maxRelayFileBytes={ice.maxRelayFileBytes}
             maxDirectFileBytes={ice.maxDirectFileBytes}
+            maxTotalFileBytes={ice.maxTotalFileBytes}
+            maxFiles={ice.maxFilesPerTransfer}
             onSend={() => void handleSend()}
           />
         </section>

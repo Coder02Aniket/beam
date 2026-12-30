@@ -25,15 +25,24 @@ export interface RecipientDto {
   updatedAt: string
 }
 
+export interface TransferFileDto {
+  id: string
+  fileName: string
+  sizeBytes: number
+  contentType: string
+}
+
 export interface TransferDto {
   id: string
   senderDeviceId: string
   senderName: string
   type: TransferType
   textContent: string | null
+  /** Legacy first-file view; prefer {@link files}. */
   fileName: string | null
   sizeBytes: number | null
   contentType: string | null
+  files: TransferFileDto[]
   createdAt: string
   expiresAt: string
   recipients: RecipientDto[]
@@ -45,9 +54,11 @@ export interface InboxItemDto {
   senderName: string
   type: TransferType
   textContent: string | null
+  /** Legacy first-file view; prefer {@link files}. */
   fileName: string | null
   sizeBytes: number | null
   contentType: string | null
+  files: TransferFileDto[]
   createdAt: string
   expiresAt: string
   transport: Transport
@@ -70,6 +81,8 @@ export interface IceConfig {
   chunkSize: number
   maxDirectFileBytes: number
   maxRelayFileBytes: number
+  maxTotalFileBytes: number
+  maxFilesPerTransfer: number
   maxTextLength: number
   maxTargets: number
 }

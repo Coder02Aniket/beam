@@ -16,6 +16,7 @@ public record TransferDto(
         String fileName,
         Long sizeBytes,
         String contentType,
+        List<TransferFileDto> files,
         Instant createdAt,
         Instant expiresAt,
         List<RecipientDto> recipients) {

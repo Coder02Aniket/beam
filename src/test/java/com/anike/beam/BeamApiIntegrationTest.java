@@ -10,10 +10,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.anike.beam.transfer.RecipientStatus;
+import com.anike.beam.transfer.Transfer;
+import com.anike.beam.transfer.TransferFile;
+import com.anike.beam.transfer.TransferRecipient;
+import com.anike.beam.transfer.TransferRecipientRepository;
 import com.anike.beam.transfer.TransferService;
+import com.anike.beam.transfer.TransferType;
+import com.anike.beam.transfer.Transport;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -29,6 +38,9 @@ class BeamApiIntegrationTest extends AbstractBeamIntegrationTest {
 
     @Autowired
     private TransferService transferService;
+
+    @Autowired
+    private TransferRecipientRepository recipientRepository;
 
     // ------------------------------------------------------------------ devices
 
@@ -319,10 +331,19 @@ class BeamApiIntegrationTest extends AbstractBeamIntegrationTest {
         assertThat(created.path("contentType").asText()).startsWith("text/plain");
         assertThat(created.path("textContent").isNull() || created.path("textContent").isMissingNode()).isTrue();
         assertThat(created.path("recipients").get(0).path("status").asText()).isEqualTo("PENDING");
+        // The legacy single-file fields stay populated alongside the files list.
+        assertThat(created.path("files")).hasSize(1);
+        assertThat(created.path("files").get(0).path("fileName").asText()).isEqualTo(fileName);
+        assertThat(created.path("files").get(0).path("sizeBytes").asLong()).isEqualTo(content.length);
+        assertThat(created.path("files").get(0).path("id").asText()).isNotBlank();
 
         String storageKey = transferRepository.findById(transferId).orElseThrow().getStorageKey();
         assertThat(storageKey).isNotBlank();
         assertThat(fileStorage.exists(storageKey)).isTrue();
+        assertThat(transferFileRepository.findByTransferIdOrderByPositionAsc(transferId))
+                .singleElement()
+                .extracting(TransferFile::getStorageKey)
+                .isEqualTo(storageKey);
 
         // Outsiders are refused before any file metadata or bytes are revealed.
         mockMvc.perform(get("/api/transfers/{id}/download", transferId)
@@ -348,6 +369,142 @@ class BeamApiIntegrationTest extends AbstractBeamIntegrationTest {
         MvcResult senderDownload = download(sender, transferId);
         assertThat(senderDownload.getResponse().getContentAsByteArray()).isEqualTo(content);
         assertThat(statusFor(getTransfer(sender, transferId), recipient.id())).isEqualTo("DOWNLOADED");
+
+        // The per-file endpoint returns the same bytes and reports delivery.
+        String fileId = created.path("files").get(0).path("id").asText();
+        MvcResult perFileDownload = downloadFile(sender, transferId, fileId);
+        assertThat(perFileDownload.getResponse().getContentAsByteArray()).isEqualTo(content);
+        assertThat(perFileDownload.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("false");
+        MvcResult recipientPerFile = downloadFile(recipient, transferId, fileId);
+        assertThat(recipientPerFile.getResponse().getContentAsByteArray()).isEqualTo(content);
+        assertThat(recipientPerFile.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("true");
+    }
+
+    @Test
+    void multiFileTransferStreamsEachFileAndMarksReceivedAfterTheLastOne() throws Exception {
+        TestDevice sender = register(unique("Sender"));
+        TestDevice recipient = register(unique("Recipient"));
+        TestDevice fallback = register(unique("Fallback"));
+        TestDevice outsider = register(unique("Outsider"));
+
+        byte[] first = "first file body\n".repeat(200).getBytes(StandardCharsets.UTF_8);
+        byte[] second = "second file body with unicode ✓\n".repeat(120).getBytes(StandardCharsets.UTF_8);
+        MvcResult createdResult = postFiles(sender, List.of(
+                upload("notes.txt", "text/plain", first),
+                upload("..\\..\\photo data.bin", "application/octet-stream", second)), recipient.id());
+        assertThat(createdResult.getResponse().getStatus()).isEqualTo(201);
+        JsonNode created = json(createdResult);
+        String transferId = created.path("id").asText();
+        assertThat(created.path("type").asText()).isEqualTo("FILE");
+        assertThat(created.path("files")).hasSize(2);
+        JsonNode file0 = created.path("files").get(0);
+        JsonNode file1 = created.path("files").get(1);
+        assertThat(file0.path("fileName").asText()).isEqualTo("notes.txt");
+        assertThat(file0.path("sizeBytes").asLong()).isEqualTo(first.length);
+        assertThat(file0.path("contentType").asText()).startsWith("text/plain");
+        assertThat(file1.path("fileName").asText()).isEqualTo("photo data.bin");
+        assertThat(file1.path("sizeBytes").asLong()).isEqualTo(second.length);
+        assertThat(file1.path("contentType").asText()).startsWith("application/octet-stream");
+        assertThat(file0.path("id").asText()).isNotBlank().isNotEqualTo(file1.path("id").asText());
+        // Legacy single-file fields mirror the first file.
+        assertThat(created.path("fileName").asText()).isEqualTo("notes.txt");
+        assertThat(created.path("sizeBytes").asLong()).isEqualTo(first.length);
+
+        List<TransferFile> stored = transferFileRepository.findByTransferIdOrderByPositionAsc(transferId);
+        assertThat(stored).hasSize(2);
+        assertThat(stored.get(0).getStorageKey()).isNotEqualTo(stored.get(1).getStorageKey());
+        assertThat(fileStorage.exists(stored.get(0).getStorageKey())).isTrue();
+        assertThat(fileStorage.exists(stored.get(1).getStorageKey())).isTrue();
+
+        String file0Id = file0.path("id").asText();
+        String file1Id = file1.path("id").asText();
+
+        JsonNode recipientInbox = inbox(recipient);
+        assertThat(recipientInbox).hasSize(1);
+        assertThat(recipientInbox.get(0).path("files")).hasSize(2);
+        assertThat(recipientInbox.get(0).path("files").get(1).path("fileName").asText()).isEqualTo("photo data.bin");
+        assertThat(recipientInbox.get(0).path("status").asText()).isEqualTo("NOTIFIED");
+
+        // Adding a fallback recipient keeps every file with the transfer.
+        JsonNode added = json(mockMvc.perform(post("/api/transfers/{id}/recipients", transferId)
+                        .header(HttpHeaders.AUTHORIZATION, sender.bearer())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("deviceIds", List.of(fallback.id())))))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(added.path("files")).hasSize(2);
+        assertThat(inbox(fallback).get(0).path("files")).hasSize(2);
+
+        // Outsiders are refused, and unknown file ids inside a transfer are 404.
+        mockMvc.perform(get("/api/transfers/{id}/files/{fileId}/download", transferId, file0Id)
+                        .header(HttpHeaders.AUTHORIZATION, outsider.bearer()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/transfers/{id}/files/{fileId}/download", transferId, "not-a-file")
+                        .header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("FILE_NOT_FOUND"));
+
+        // The first file alone does not mark the recipient as delivered.
+        MvcResult firstDownload = downloadFile(recipient, transferId, file0Id);
+        assertThat(firstDownload.getResponse().getContentAsByteArray()).isEqualTo(first);
+        assertThat(firstDownload.getResponse().getContentType()).startsWith("text/plain");
+        assertThat(firstDownload.getResponse().getContentLength()).isEqualTo(first.length);
+        assertThat(firstDownload.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION))
+                .startsWith("attachment").containsIgnoringCase("notes.txt");
+        assertThat(firstDownload.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("false");
+        assertThat(statusFor(getTransfer(sender, transferId), recipient.id())).isEqualTo("NOTIFIED");
+
+        MvcResult firstAgain = downloadFile(recipient, transferId, file0Id);
+        assertThat(firstAgain.getResponse().getContentAsByteArray()).isEqualTo(first);
+        assertThat(firstAgain.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("false");
+        assertThat(statusFor(getTransfer(sender, transferId), recipient.id())).isEqualTo("NOTIFIED");
+
+        // The sender can fetch any individual file without changing recipient state.
+        MvcResult senderDownload = downloadFile(sender, transferId, file1Id);
+        assertThat(senderDownload.getResponse().getContentAsByteArray()).isEqualTo(second);
+        assertThat(senderDownload.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("false");
+        assertThat(statusFor(getTransfer(sender, transferId), recipient.id())).isEqualTo("NOTIFIED");
+
+        // The final missing file completes the set.
+        MvcResult secondDownload = downloadFile(recipient, transferId, file1Id);
+        assertThat(secondDownload.getResponse().getContentAsByteArray()).isEqualTo(second);
+        assertThat(secondDownload.getResponse().getContentLength()).isEqualTo(second.length);
+        assertThat(secondDownload.getResponse().getHeader(HttpHeaders.CONTENT_DISPOSITION))
+                .startsWith("attachment").containsIgnoringCase("photo%20data.bin").doesNotContain("..");
+        assertThat(secondDownload.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("true");
+        assertThat(statusFor(getTransfer(sender, transferId), recipient.id())).isEqualTo("DOWNLOADED");
+
+        // Subsequent downloads from the same recipient also report delivered.
+        MvcResult completedAgain = downloadFile(recipient, transferId, file0Id);
+        assertThat(completedAgain.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("true");
+    }
+
+    @Test
+    void multiFileTransfersEnforceFileCountAndCombinedSize() throws Exception {
+        TestDevice sender = register(unique("Sender"));
+        TestDevice recipient = register(unique("Recipient"));
+        long transfersBefore = transferRepository.count();
+        long filesBefore = transferFileRepository.count();
+
+        List<MockMultipartFile> eleven = new ArrayList<>();
+        for (int i = 0; i < 11; i++) {
+            eleven.add(upload("file-" + i + ".txt", "text/plain", ("body-" + i).getBytes(StandardCharsets.UTF_8)));
+        }
+        MvcResult tooMany = postFiles(sender, eleven, recipient.id());
+        assertThat(tooMany.getResponse().getStatus()).isEqualTo(400);
+        assertThat(json(tooMany).path("code").asText()).isEqualTo("TOO_MANY_FILES");
+
+        // The test profile caps the combined size at 10 MB; two 6 MB files exceed it.
+        byte[] sixMb = new byte[6 * 1024 * 1024];
+        MvcResult tooLarge = postFiles(sender, List.of(
+                upload("big-one.bin", "application/octet-stream", sixMb),
+                upload("big-two.bin", "application/octet-stream", sixMb)), recipient.id());
+        assertThat(tooLarge.getResponse().getStatus()).isEqualTo(413);
+        assertThat(json(tooLarge).path("code").asText()).isEqualTo("TRANSFER_TOO_LARGE");
+
+        // Rejected requests leave no transfer rows, file rows or inbox items behind.
+        assertThat(transferRepository.count()).isEqualTo(transfersBefore);
+        assertThat(transferFileRepository.count()).isEqualTo(filesBefore);
+        assertThat(inbox(recipient)).isEmpty();
     }
 
     @Test
@@ -518,6 +675,81 @@ class BeamApiIntegrationTest extends AbstractBeamIntegrationTest {
         assertThat(transferService.cleanupExpired()).isZero();
     }
 
+    @Test
+    void multiFileCleanupRemovesEveryStoredFileAndDownloadReceipt() throws Exception {
+        TestDevice sender = register(unique("Sender"));
+        TestDevice recipient = register(unique("Recipient"));
+        JsonNode created = json(postFiles(sender, List.of(
+                upload("one.txt", "text/plain", "one".getBytes(StandardCharsets.UTF_8)),
+                upload("two.txt", "text/plain", "two".getBytes(StandardCharsets.UTF_8))), recipient.id()));
+        String transferId = created.path("id").asText();
+        List<TransferFile> stored = transferFileRepository.findByTransferIdOrderByPositionAsc(transferId);
+        assertThat(stored).hasSize(2);
+        assertThat(stored).allSatisfy(file -> assertThat(fileStorage.exists(file.getStorageKey())).isTrue());
+
+        downloadFile(recipient, transferId, stored.get(0).getId());
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from transfer_downloads where transfer_id = ?", Integer.class, transferId))
+                .isEqualTo(1);
+
+        transferRepository.updateExpiry(transferId, Instant.now().minusSeconds(30));
+        mockMvc.perform(get("/api/transfers/{id}/files/{fileId}/download", transferId, stored.get(1).getId())
+                        .header(HttpHeaders.AUTHORIZATION, recipient.bearer()))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("TRANSFER_EXPIRED"));
+
+        assertThat(transferService.cleanupExpired()).isGreaterThanOrEqualTo(1);
+        for (TransferFile file : stored) {
+            assertThat(fileStorage.exists(file.getStorageKey())).isFalse();
+        }
+        assertThat(transferFileRepository.findByTransferIdOrderByPositionAsc(transferId)).isEmpty();
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from transfer_downloads where transfer_id = ?", Integer.class, transferId))
+                .isZero();
+        assertThat(inbox(recipient)).isEmpty();
+    }
+
+    @Test
+    void legacySingleFileRowStaysDownloadableAsSyntheticFile() throws Exception {
+        TestDevice sender = register(unique("LegacySender"));
+        TestDevice recipient = register(unique("LegacyRecipient"));
+        byte[] content = "stored by an older single-file build\n".getBytes(StandardCharsets.UTF_8);
+        String storageKey = fileStorage.store(new ByteArrayInputStream(content));
+        String transferId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        // Simulates a row created before transfer_files existed: no child rows.
+        transferRepository.save(new Transfer(
+                transferId,
+                sender.id(),
+                TransferType.FILE,
+                null,
+                "older-file.txt",
+                storageKey,
+                (long) content.length,
+                "text/plain",
+                now,
+                now.plusSeconds(3600)));
+        recipientRepository.save(new TransferRecipient(
+                transferId, recipient.id(), Transport.RELAY, RecipientStatus.PENDING, now));
+
+        JsonNode inboxItem = inbox(recipient).get(0);
+        assertThat(inboxItem.path("files")).hasSize(1);
+        assertThat(inboxItem.path("files").get(0).path("id").asText()).isEqualTo("legacy");
+        assertThat(inboxItem.path("files").get(0).path("fileName").asText()).isEqualTo("older-file.txt");
+        assertThat(inboxItem.path("files").get(0).path("sizeBytes").asLong()).isEqualTo(content.length);
+        assertThat(inboxItem.path("files").get(0).path("contentType").asText()).startsWith("text/plain");
+        assertThat(transferFileRepository.findByTransferIdOrderByPositionAsc(transferId)).isEmpty();
+
+        MvcResult legacyDownload = download(recipient, transferId);
+        assertThat(legacyDownload.getResponse().getContentAsByteArray()).isEqualTo(content);
+        assertThat(legacyDownload.getResponse().getHeader("X-Beam-Delivered")).isEqualTo("true");
+        assertThat(statusFor(getTransfer(sender, transferId), recipient.id())).isEqualTo("DOWNLOADED");
+
+        transferRepository.updateExpiry(transferId, Instant.now().minusSeconds(30));
+        assertThat(transferService.cleanupExpired()).isGreaterThanOrEqualTo(1);
+        assertThat(fileStorage.exists(storageKey)).isFalse();
+    }
+
     // -------------------------------------------------------------- bootstrap / errors
 
     @Test
@@ -536,6 +768,8 @@ class BeamApiIntegrationTest extends AbstractBeamIntegrationTest {
         assertThat(ice.path("chunkSize").asInt()).isEqualTo(65536);
         assertThat(ice.path("maxDirectFileBytes").asLong()).isGreaterThan(0);
         assertThat(ice.path("maxRelayFileBytes").asLong()).isGreaterThan(0);
+        assertThat(ice.path("maxTotalFileBytes").asLong()).isEqualTo(10L * 1024 * 1024);
+        assertThat(ice.path("maxFilesPerTransfer").asInt()).isEqualTo(10);
         assertThat(ice.path("maxTextLength").asInt()).isEqualTo(200_000);
 
         mockMvc.perform(get("/api/does-not-exist").header(HttpHeaders.AUTHORIZATION, device.bearer()))
@@ -566,6 +800,17 @@ class BeamApiIntegrationTest extends AbstractBeamIntegrationTest {
     private MvcResult download(TestDevice viewer, String transferId) throws Exception {
         MvcResult started = mockMvc.perform(get("/api/transfers/{id}/download", transferId)
                         .header(HttpHeaders.AUTHORIZATION, viewer.bearer()))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        return mockMvc.perform(asyncDispatch(started))
+                .andExpect(status().isOk())
+                .andReturn();
+    }
+
+    private MvcResult downloadFile(TestDevice viewer, String transferId, String fileId) throws Exception {
+        MvcResult started = mockMvc.perform(
+                        get("/api/transfers/{id}/files/{fileId}/download", transferId, fileId)
+                                .header(HttpHeaders.AUTHORIZATION, viewer.bearer()))
                 .andExpect(request().asyncStarted())
                 .andReturn();
         return mockMvc.perform(asyncDispatch(started))

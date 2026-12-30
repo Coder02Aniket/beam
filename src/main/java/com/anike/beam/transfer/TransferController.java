@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import org.springframework.http.CacheControl;
@@ -41,7 +42,8 @@ public class TransferController {
 
     /**
      * Creates a relay transfer. Multipart fields: {@code type} (TEXT or FILE),
-     * {@code text}, {@code file} and one or more {@code recipientIds}.
+     * {@code text}, one or more {@code files} parts (the singular legacy
+     * {@code file} part is also accepted) and one or more {@code recipientIds}.
      */
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<TransferDto> create(
@@ -49,6 +51,7 @@ public class TransferController {
             @RequestParam String type,
             @RequestParam(required = false) String text,
             @RequestParam(name = "recipientIds", required = false) List<String> recipientIds,
+            @RequestPart(name = "files", required = false) List<MultipartFile> files,
             @RequestPart(name = "file", required = false) MultipartFile file) {
         TransferType transferType;
         try {
@@ -56,7 +59,14 @@ public class TransferController {
         } catch (RuntimeException e) {
             throw ApiException.badRequest("INVALID_TYPE", "Choose text or a file to send.");
         }
-        TransferDto created = transferService.create(me.deviceId(), transferType, text, file, recipientIds);
+        List<MultipartFile> uploads = new ArrayList<>();
+        if (files != null) {
+            uploads.addAll(files);
+        }
+        if (file != null) {
+            uploads.add(file);
+        }
+        TransferDto created = transferService.create(me.deviceId(), transferType, text, uploads, recipientIds);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -81,13 +91,28 @@ public class TransferController {
     }
 
     /**
-     * Streams a relay file as an attachment. Access is limited to the sender
-     * and listed recipients. Downloads are always served as attachments, with
-     * the original filename encoded safely for both ASCII and Unicode clients.
+     * Streams the first file of a relay transfer. Kept for single-file clients;
+     * the multi-file UI uses {@code /files/{fileId}/download}.
      */
     @GetMapping("/{id}/download")
     public ResponseEntity<StreamingResponseBody> download(@AuthenticationPrincipal AuthDevice me, @PathVariable String id) {
-        DownloadPayload payload = transferService.download(me.deviceId(), id);
+        return stream(transferService.download(me.deviceId(), id));
+    }
+
+    /**
+     * Streams one relay file as an attachment. Access is limited to the sender
+     * and listed recipients. Downloads are always served as attachments, with
+     * the original filename encoded safely for both ASCII and Unicode clients.
+     */
+    @GetMapping("/{id}/files/{fileId}/download")
+    public ResponseEntity<StreamingResponseBody> downloadFile(
+            @AuthenticationPrincipal AuthDevice me,
+            @PathVariable String id,
+            @PathVariable String fileId) {
+        return stream(transferService.download(me.deviceId(), id, fileId));
+    }
+
+    private ResponseEntity<StreamingResponseBody> stream(DownloadPayload payload) {
         MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
         try {
             mediaType = MediaType.parseMediaType(payload.contentType());
@@ -111,6 +136,7 @@ public class TransferController {
                 .contentLength(payload.sizeBytes())
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
                 .header("X-Content-Type-Options", "nosniff")
+                .header("X-Beam-Delivered", Boolean.toString(payload.delivered()))
                 .cacheControl(CacheControl.noStore())
                 .body(body);
     }

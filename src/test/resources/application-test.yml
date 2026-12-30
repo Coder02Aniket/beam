@@ -19,6 +19,8 @@ app:
     cleanup-interval-ms: 36000000
     cleanup-initial-delay-ms: 36000000
     max-file-size: 2GB
+    max-total-size: 10MB
+    max-files: 10
   device:
     cleanup-interval-ms: 36000000
     cleanup-initial-delay-ms: 36000000

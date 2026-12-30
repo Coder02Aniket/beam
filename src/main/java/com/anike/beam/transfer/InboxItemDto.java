@@ -1,6 +1,7 @@
 package com.anike.beam.transfer;
 
 import java.time.Instant;
+import java.util.List;
 
 /** One transfer as seen from the receiving device's inbox. */
 public record InboxItemDto(
@@ -12,6 +13,7 @@ public record InboxItemDto(
         String fileName,
         Long sizeBytes,
         String contentType,
+        List<TransferFileDto> files,
         Instant createdAt,
         Instant expiresAt,
         Transport transport,

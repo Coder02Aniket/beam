@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { copyText } from '../lib/clipboard'
 import { formatBytes, formatClock, formatRelative } from '../lib/format'
-import type { InboxEntry, NoticeTone } from '../model'
+import type { InboxEntry, InboxFile, NoticeTone } from '../model'
 import { CheckIcon, CopyIcon, DownloadIcon, FileIcon } from './icons'
 
 interface InboxProps {
   entries: InboxEntry[]
   onAcknowledge: (item: InboxEntry) => Promise<boolean>
-  onDownload: (item: InboxEntry) => Promise<void>
+  onDownload: (item: InboxEntry, files?: InboxFile[]) => Promise<void>
   onMarkReceived: (transferId: string, direct: boolean) => void
   onNotify: (tone: NoticeTone, message: string) => void
 }
@@ -48,13 +48,13 @@ function InboxItem({
 }: {
   item: InboxEntry
   onAcknowledge: (item: InboxEntry) => Promise<boolean>
-  onDownload: (item: InboxEntry) => Promise<void>
+  onDownload: (item: InboxEntry, files?: InboxFile[]) => Promise<void>
   onMarkReceived: (transferId: string, direct: boolean) => void
   onNotify: (tone: NoticeTone, message: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [savingKey, setSavingKey] = useState<string | null>(null)
 
   useEffect(() => {
     if (!copied) return
@@ -79,17 +79,28 @@ function InboxItem({
     }
   }
 
-  async function handleDownload() {
-    setSaving(true)
-    await onDownload(item)
-    setSaving(false)
+  async function handleDownload(key: string, files?: InboxFile[]) {
+    setSavingKey(key)
+    try {
+      await onDownload(item, files)
+    } finally {
+      setSavingKey(null)
+    }
   }
 
+  const files = item.kind === 'FILE' ? item.files : []
+  const relayFiles = files.filter((file) => !(item.direct && file.blobUrl))
+  const allDisabled = savingKey !== null || item.status === 'expired'
+
   return (
-    <article className="inbox-item" data-received={item.status === 'received' || undefined}>
+    <article
+      className="inbox-item"
+      data-received={item.status === 'received' || undefined}
+      data-files={files.length > 1 || undefined}
+    >
       <header className="inbox-item__meta">
         <span className={`kind-mark kind-mark--${item.kind.toLowerCase()}`} aria-hidden="true">
-          {item.kind === 'TEXT' ? 'TXT' : 'FILE'}
+          {item.kind === 'TEXT' ? 'TXT' : files.length > 1 ? `${files.length} FILES` : 'FILE'}
         </span>
         <span className="inbox-item__sender">{item.senderName}</span>
         <span
@@ -141,38 +152,64 @@ function InboxItem({
         </>
       ) : (
         <>
-          <div className="file-line">
-            <span className="file-line__icon" aria-hidden="true">
-              <FileIcon />
-            </span>
-            <span className="file-line__name" title={item.fileName ?? undefined}>
-              {item.fileName ?? 'File'}
-            </span>
-            <span className="file-line__size">{formatBytes(item.sizeBytes)}</span>
-          </div>
-          <div className="inbox-item__actions">
-            {item.direct && item.blobUrl ? (
-              <a
-                className="btn btn--small"
-                href={item.blobUrl}
-                download={item.fileName ?? 'beam-file'}
-                onClick={() => onMarkReceived(item.transferId, true)}
-              >
-                <DownloadIcon />
-                Save file
-              </a>
-            ) : (
+          <ul className="file-stack" aria-label={files.length === 1 ? 'Attached file' : 'Attached files'}>
+            {files.map((file) => {
+              const directLink = item.direct && file.blobUrl
+              const saving = savingKey === file.id
+              return (
+                <li className="file-line" key={file.id}>
+                  <span className="file-line__icon" aria-hidden="true">
+                    <FileIcon />
+                  </span>
+                  <span className="file-line__body">
+                    <span className="file-line__name" title={file.fileName}>
+                      {file.fileName}
+                    </span>
+                    <span className="file-line__size">{formatBytes(file.sizeBytes)}</span>
+                  </span>
+                  {directLink ? (
+                    <a
+                      className="btn btn--small file-line__action"
+                      href={file.blobUrl}
+                      download={file.fileName || 'beam-file'}
+                      onClick={() => onMarkReceived(item.transferId, true)}
+                      aria-label={`Save ${file.fileName}`}
+                    >
+                      <DownloadIcon />
+                      Save
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn--small file-line__action"
+                      onClick={() => void handleDownload(file.id, [file])}
+                      disabled={allDisabled}
+                      aria-label={`Download ${file.fileName}`}
+                    >
+                      <DownloadIcon />
+                      {saving ? 'Saving…' : 'Download'}
+                    </button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+          {files.length > 1 && relayFiles.length > 0 ? (
+            <div className="inbox-item__actions">
+              <span className="inbox-item__tally">
+                {files.length} files · {formatBytes(files.reduce((sum, file) => sum + file.sizeBytes, 0))}
+              </span>
               <button
                 type="button"
                 className="btn btn--small"
-                onClick={() => void handleDownload()}
-                disabled={saving || item.status === 'expired'}
+                onClick={() => void handleDownload('all', relayFiles)}
+                disabled={allDisabled}
               >
                 <DownloadIcon />
-                {saving ? 'Saving…' : 'Download'}
+                {savingKey === 'all' ? 'Saving…' : `Download all (${relayFiles.length})`}
               </button>
-            )}
-          </div>
+            </div>
+          ) : null}
         </>
       )}
     </article>

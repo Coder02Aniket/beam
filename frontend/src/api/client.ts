@@ -40,6 +40,13 @@ interface SavePickerWindow extends Window {
   showSaveFilePicker?: (options?: { suggestedName?: string }) => Promise<FileSystemFileHandle>
 }
 
+export interface DownloadResult {
+  /** False when the user dismissed the save picker before anything was written. */
+  saved: boolean
+  /** True when this download completed every file in the relay transfer. */
+  delivered: boolean
+}
+
 export class BeamApi {
   private readonly token: string | null
 
@@ -112,7 +119,7 @@ export class BeamApi {
     return this.request<TransferDto>('/api/transfers', { method: 'POST', body: form })
   }
 
-  createFile(file: File, recipientIds: string[], onProgress?: (fraction: number) => void): Promise<TransferDto> {
+  createFiles(files: File[], recipientIds: string[], onProgress?: (fraction: number) => void): Promise<TransferDto> {
     return new Promise<TransferDto>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       xhr.open('POST', '/api/transfers')
@@ -130,7 +137,7 @@ export class BeamApi {
           return
         }
         let code = `HTTP_${xhr.status}`
-        let message = 'The file could not be sent.'
+        let message = 'The files could not be sent.'
         let fieldErrors: Record<string, string> | undefined
         try {
           const body = JSON.parse(xhr.responseText) as ApiErrorBody
@@ -149,7 +156,9 @@ export class BeamApi {
       for (const id of recipientIds) {
         form.append('recipientIds', id)
       }
-      form.set('file', file)
+      for (const file of files) {
+        form.append('files', file)
+      }
       xhr.send(form)
     })
   }
@@ -162,13 +171,13 @@ export class BeamApi {
   }
 
   /**
-   * Downloads a relay file. When the File System Access API is available the
+   * Downloads one relay file. When the File System Access API is available the
    * user picks a destination first (while the click still counts as a user
    * gesture) and the response body is streamed straight to disk; otherwise it
-   * falls back to an in-memory blob. Returns false when the save picker was
-   * dismissed, so the caller can leave the item unacknowledged.
+   * falls back to an in-memory blob. Returns `saved: false` when the save
+   * picker was dismissed, so the caller can leave the item unacknowledged.
    */
-  async download(transferId: string, fileName: string): Promise<boolean> {
+  async download(transferId: string, fileId: string, fileName: string): Promise<DownloadResult> {
     let handle: FileSystemFileHandle | null = null
     const picker = (window as SavePickerWindow).showSaveFilePicker
     if (picker) {
@@ -176,25 +185,27 @@ export class BeamApi {
         handle = await picker.call(window, { suggestedName: fileName })
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') {
-          return false
+          return { saved: false, delivered: false }
         }
         handle = null
       }
     }
-    const response = await fetch(`/api/transfers/${encodeURIComponent(transferId)}/download`, {
-      headers: this.headers(),
-    })
+    const response = await fetch(
+      `/api/transfers/${encodeURIComponent(transferId)}/files/${encodeURIComponent(fileId)}/download`,
+      { headers: this.headers() },
+    )
     if (!response.ok) {
       throw await errorFrom(response)
     }
+    const delivered = response.headers.get('X-Beam-Delivered') === 'true'
     if (handle && response.body) {
       const writable = await handle.createWritable()
       await response.body.pipeTo(writable)
-      return true
+      return { saved: true, delivered }
     }
     const blob = await response.blob()
     saveBlob(blob, fileName)
-    return true
+    return { saved: true, delivered }
   }
 }
 

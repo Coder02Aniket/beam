@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import type { DragEvent, KeyboardEvent } from 'react'
 import { formatBytes } from '../lib/format'
 import { ArrowIcon, CloseIcon, FileIcon } from './icons'
@@ -10,14 +10,20 @@ interface DispatchPanelProps {
   onModeChange: (mode: ComposeMode) => void
   text: string
   onTextChange: (text: string) => void
-  file: File | null
-  onFileChange: (file: File | null) => void
+  files: File[]
+  onFilesChange: (files: File[]) => void
   selectedNames: string[]
   sending: boolean
   maxTextLength: number
   maxRelayFileBytes: number
   maxDirectFileBytes: number
+  maxTotalFileBytes: number
+  maxFiles: number
   onSend: () => void
+}
+
+function fileKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`
 }
 
 export function DispatchPanel({
@@ -25,40 +31,59 @@ export function DispatchPanel({
   onModeChange,
   text,
   onTextChange,
-  file,
-  onFileChange,
+  files,
+  onFilesChange,
   selectedNames,
   sending,
   maxTextLength,
   maxRelayFileBytes,
   maxDirectFileBytes,
+  maxTotalFileBytes,
+  maxFiles,
   onSend,
 }: DispatchPanelProps) {
   const [dragging, setDragging] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
 
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0)
   const overTextLimit = text.length > maxTextLength
-  const overFileLimit = file !== null && file.size > maxRelayFileBytes
-  const hasContent = mode === 'TEXT' ? text.trim().length > 0 : file !== null
+  const overCount = files.length > maxFiles
+  const oversizedFile = files.find((file) => file.size > maxRelayFileBytes) ?? null
+  const overTotalLimit = totalBytes > maxTotalFileBytes
+  const hasContent = mode === 'TEXT' ? text.trim().length > 0 : files.length > 0
   const canSend =
-    selectedNames.length > 0 && hasContent && !overTextLimit && !overFileLimit && !sending
+    selectedNames.length > 0 &&
+    hasContent &&
+    !overTextLimit &&
+    !overCount &&
+    !oversizedFile &&
+    !overTotalLimit &&
+    !sending
 
-  function clearFile() {
-    onFileChange(null)
-    if (inputRef.current) {
-      inputRef.current.value = ''
+  function addFiles(incoming: FileList | File[] | null | undefined) {
+    if (!incoming) return
+    const list = Array.from(incoming)
+    if (list.length === 0) return
+    const seen = new Set(files.map(fileKey))
+    const next = [...files]
+    for (const file of list) {
+      const key = fileKey(file)
+      if (seen.has(key)) continue
+      seen.add(key)
+      next.push(file)
+    }
+    if (next.length !== files.length) {
+      onFilesChange(next)
     }
   }
 
-  function takeFile(next: File | null | undefined) {
-    if (!next) return
-    onFileChange(next)
+  function removeFile(key: string) {
+    onFilesChange(files.filter((file) => fileKey(file) !== key))
   }
 
   function onDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault()
     setDragging(false)
-    takeFile(event.dataTransfer.files?.[0])
+    addFiles(event.dataTransfer.files)
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -100,7 +125,7 @@ export function DispatchPanel({
           <span className="mode-switch__index" aria-hidden="true">
             B
           </span>
-          File
+          Files
         </button>
       </div>
 
@@ -137,12 +162,17 @@ export function DispatchPanel({
       ) : (
         <div className="field">
           <div className="field__label-row">
-            <span className="field__label">Attachment</span>
-            <span className="field__counter">{file ? formatBytes(file.size) : 'One file'}</span>
+            <span className="field__label">Attachments</span>
+            <span className="field__counter" data-over={overCount || !!oversizedFile || overTotalLimit || undefined}>
+              {files.length === 0
+                ? `Up to ${maxFiles} files`
+                : `${files.length} of ${maxFiles} files · ${formatBytes(totalBytes)}`}
+            </span>
           </div>
           <div
             className="dropzone"
             data-dragging={dragging || undefined}
+            data-filled={files.length > 0 || undefined}
             onDragOver={(event) => {
               event.preventDefault()
               setDragging(true)
@@ -151,58 +181,83 @@ export function DispatchPanel({
             onDrop={onDrop}
           >
             <input
-              ref={inputRef}
               id="dispatch-file"
               className="visually-hidden"
               type="file"
+              multiple
               onChange={(event) => {
-                takeFile(event.target.files?.[0])
+                addFiles(event.target.files)
                 event.currentTarget.value = ''
               }}
             />
-            {file ? (
-              <div className="file-chip">
-                <span className="file-chip__icon" aria-hidden="true">
-                  <FileIcon />
-                </span>
-                <span className="file-chip__body">
-                  <span className="file-chip__name" title={file.name}>
-                    {file.name}
-                  </span>
-                  <span className="file-chip__meta">{formatBytes(file.size)} · ready to send</span>
-                </span>
-                <span className="file-chip__actions">
-                  <label className="link-button" htmlFor="dispatch-file">
-                    Replace
-                  </label>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    onClick={clearFile}
-                    aria-label="Remove attached file"
-                  >
-                    <CloseIcon />
-                  </button>
-                </span>
-              </div>
-            ) : (
+            {files.length === 0 ? (
               <label className="dropzone__label" htmlFor="dispatch-file">
                 <span className="dropzone__mark" aria-hidden="true">
                   <FileIcon />
                 </span>
-                <span className="dropzone__title">Drop a file here</span>
-                <span className="dropzone__hint">or choose one from this device</span>
-                <span className="btn btn--small dropzone__button">Choose file</span>
+                <span className="dropzone__title">Drop files here</span>
+                <span className="dropzone__hint">or choose one or more from this device</span>
+                <span className="btn btn--small dropzone__button">Choose files</span>
               </label>
+            ) : (
+              <>
+                <ul className="file-queue" aria-label="Files ready to send">
+                  {files.map((file) => (
+                    <li key={fileKey(file)} className="file-chip">
+                      <span className="file-chip__icon" aria-hidden="true">
+                        <FileIcon />
+                      </span>
+                      <span className="file-chip__body">
+                        <span className="file-chip__name" title={file.name}>
+                          {file.name}
+                        </span>
+                        <span className="file-chip__meta">{formatBytes(file.size)}</span>
+                      </span>
+                      <span className="file-chip__actions">
+                        <button
+                          type="button"
+                          className="icon-button"
+                          onClick={() => removeFile(fileKey(file))}
+                          aria-label={`Remove ${file.name}`}
+                          title={`Remove ${file.name}`}
+                        >
+                          <CloseIcon />
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="file-queue__foot">
+                  <label className="link-button" htmlFor="dispatch-file">
+                    Add more files
+                  </label>
+                  <span className="file-queue__count">
+                    {files.length} / {maxFiles} files · {formatBytes(totalBytes)}
+                  </span>
+                </div>
+              </>
             )}
           </div>
           <p className="field__help" id="dispatch-help">
-            Up to {formatBytes(maxRelayFileBytes)} through the relay. Nearby devices can take files up
-            to {formatBytes(maxDirectFileBytes)} peer to peer.
+            Up to {maxFiles} files, {formatBytes(maxRelayFileBytes)} each and {formatBytes(maxTotalFileBytes)}{' '}
+            total through the relay. Nearby devices can take up to {formatBytes(maxDirectFileBytes)} peer to
+            peer.
           </p>
-          {overFileLimit && file ? (
+          {overCount ? (
             <p className="inline-error" role="alert">
-              This file is {formatBytes(file.size - maxRelayFileBytes)} over the relay limit.
+              You can send up to {maxFiles} files at once. Remove {files.length - maxFiles} before sending.
+            </p>
+          ) : null}
+          {oversizedFile ? (
+            <p className="inline-error" role="alert">
+              {oversizedFile.name} is {formatBytes(oversizedFile.size - maxRelayFileBytes)} over the{' '}
+              {formatBytes(maxRelayFileBytes)} per-file relay limit.
+            </p>
+          ) : null}
+          {overTotalLimit ? (
+            <p className="inline-error" role="alert">
+              These files add up to {formatBytes(totalBytes - maxTotalFileBytes)} over the{' '}
+              {formatBytes(maxTotalFileBytes)} relay limit.
             </p>
           ) : null}
         </div>
@@ -222,7 +277,7 @@ export function DispatchPanel({
           onClick={onSend}
           aria-describedby="dispatch-help"
         >
-          {sending ? 'Dispatching…' : 'Send'}
+          {sending ? 'Dispatching…' : mode === 'FILE' && files.length > 1 ? `Send ${files.length} files` : 'Send'}
           <ArrowIcon />
         </button>
       </div>

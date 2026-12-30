@@ -5,12 +5,14 @@ import type {
   IceConfig,
   InboxItemDto,
   TransferDto,
+  TransferFileDto,
   TransferStatusEvent,
 } from '../api/types'
 import { mapInboxStatus, mapRecipientStatus, partitionTargets, phaseForTargets, sortInbox } from '../lib/delivery'
 import { newId } from '../lib/id'
 import type {
   InboxEntry,
+  InboxFile,
   Notice,
   NoticeTone,
   OutboxEntry,
@@ -24,7 +26,36 @@ type Phase = 'booting' | 'ready' | 'failed'
 
 type SendPayload =
   | { kind: 'TEXT'; text: string }
-  | { kind: 'FILE'; file: File }
+  | { kind: 'FILE'; files: File[] }
+
+function inboxFile(file: TransferFileDto): InboxFile {
+  return {
+    id: file.id,
+    fileName: file.fileName,
+    sizeBytes: file.sizeBytes,
+    contentType: file.contentType,
+  }
+}
+
+function toInboxFiles(
+  files: TransferFileDto[] | null | undefined,
+  legacy?: { fileName: string | null; sizeBytes: number | null; contentType: string | null },
+): InboxFile[] {
+  if (files && files.length > 0) {
+    return files.map(inboxFile)
+  }
+  if (legacy?.fileName) {
+    return [
+      {
+        id: 'legacy',
+        fileName: legacy.fileName,
+        sizeBytes: legacy.sizeBytes ?? 0,
+        contentType: legacy.contentType ?? 'application/octet-stream',
+      },
+    ]
+  }
+  return []
+}
 
 function isAuthError(error: unknown): boolean {
   return (
@@ -40,9 +71,7 @@ function relayInbox(item: InboxItemDto): InboxEntry {
     senderName: item.senderName,
     kind: item.type,
     text: item.textContent ?? undefined,
-    fileName: item.fileName ?? undefined,
-    sizeBytes: item.sizeBytes ?? undefined,
-    contentType: item.contentType ?? undefined,
+    files: toInboxFiles(item.files, item),
     createdAt: item.createdAt,
     expiresAt: item.expiresAt,
     transport: 'RELAY',
@@ -59,9 +88,7 @@ function incomingInbox(transfer: TransferDto, selfId: string | null): InboxEntry
     senderName: transfer.senderName,
     kind: transfer.type,
     text: transfer.textContent ?? undefined,
-    fileName: transfer.fileName ?? undefined,
-    sizeBytes: transfer.sizeBytes ?? undefined,
-    contentType: transfer.contentType ?? undefined,
+    files: toInboxFiles(transfer.files, transfer),
     createdAt: transfer.createdAt,
     expiresAt: transfer.expiresAt,
     transport: 'RELAY',
@@ -121,28 +148,38 @@ export function useBeam() {
     (transfer: TransferDto) => {
       const entry = incomingInbox(transfer, sessionRef.current?.deviceId ?? null)
       mergeInbox([entry])
-      notify('info', `${transfer.senderName} sent you ${transfer.type === 'TEXT' ? 'a note' : 'a file'}.`)
+      const fileCount = Math.max(transfer.files?.length ?? 0, transfer.fileName ? 1 : 0)
+      notify(
+        'info',
+        `${transfer.senderName} sent you ${
+          transfer.type === 'TEXT' ? 'a note' : fileCount === 1 ? 'a file' : `${fileCount} files`
+        }.`,
+      )
     },
     [mergeInbox, notify],
   )
 
   const handleDirectReceive = useCallback(
     (item: ReceivedDirect) => {
+      const receivedFiles = item.files ?? []
       const entry: InboxEntry = {
         key: `direct:${item.transferId}`,
         transferId: item.transferId,
         senderName: item.senderName,
         kind: item.type,
         text: item.text,
-        fileName: item.fileName,
-        sizeBytes: item.sizeBytes,
-        contentType: item.contentType,
+        files: receivedFiles.map((file, index) => ({
+          id: `direct-${index}`,
+          fileName: file.fileName,
+          sizeBytes: file.sizeBytes,
+          contentType: file.contentType,
+          blobUrl: file.blobUrl,
+        })),
         createdAt: item.createdAt,
         expiresAt: null,
         transport: 'DIRECT',
         status: 'ready',
         direct: true,
-        blobUrl: item.blobUrl,
       }
       directInboxRef.current = [
         entry,
@@ -153,7 +190,9 @@ export function useBeam() {
         'ok',
         item.type === 'TEXT'
           ? `Direct note from ${item.senderName}.`
-          : `${item.senderName} sent ${item.fileName ?? 'a file'} directly.`,
+          : receivedFiles.length === 1
+            ? `${item.senderName} sent ${receivedFiles[0].fileName} directly.`
+            : `${item.senderName} sent ${receivedFiles.length} files directly.`,
       )
     },
     [mergeInbox, notify],
@@ -429,16 +468,31 @@ export function useBeam() {
   )
 
   const downloadInbox = useCallback(
-    async (item: InboxEntry): Promise<void> => {
+    async (item: InboxEntry, targetFiles?: InboxFile[]): Promise<void> => {
       const api = apiRef.current
       if (!api) return
+      const targets = targetFiles && targetFiles.length > 0 ? targetFiles : item.files
+      if (targets.length === 0) return
       try {
-        const saved = await api.download(item.transferId, item.fileName ?? 'file')
-        if (saved) {
-          markReceived(item.transferId, false)
-          if (item.status !== 'received') {
-            notify('ok', 'File saved.')
+        let savedCount = 0
+        let delivered = false
+        for (const file of targets) {
+          const result = await api.download(item.transferId, file.id, file.fileName)
+          if (!result.saved) {
+            if (savedCount === 0) return
+            break
           }
+          savedCount += 1
+          if (result.delivered) {
+            delivered = true
+          }
+        }
+        if (savedCount === 0) return
+        if (delivered) {
+          markReceived(item.transferId, false)
+        }
+        if (item.status !== 'received') {
+          notify('ok', savedCount > 1 ? `${savedCount} files saved.` : 'File saved.')
         }
       } catch (error) {
         if (isAuthError(error)) {
@@ -476,14 +530,40 @@ export function useBeam() {
           notify('error', `Notes can be at most ${config.maxTextLength.toLocaleString()} characters.`)
           return false
         }
-      } else if (payload.file.size > config.maxRelayFileBytes) {
-        notify('error', `That file is larger than the ${formatLimit(config.maxRelayFileBytes)} relay limit.`)
-        return false
+      } else {
+        if (payload.files.length === 0) {
+          notify('error', 'Choose at least one file to send.')
+          return false
+        }
+        if (payload.files.length > config.maxFilesPerTransfer) {
+          notify('error', `You can send up to ${config.maxFilesPerTransfer} files at once.`)
+          return false
+        }
+        for (const file of payload.files) {
+          if (file.size > config.maxRelayFileBytes) {
+            notify(
+              'error',
+              `${file.name} is larger than the ${formatLimit(config.maxRelayFileBytes)} per-file relay limit.`,
+            )
+            return false
+          }
+        }
+        const totalBytes = payload.files.reduce((sum, file) => sum + file.size, 0)
+        if (totalBytes > config.maxTotalFileBytes) {
+          notify(
+            'error',
+            `Those files add up to more than the ${formatLimit(config.maxTotalFileBytes)} relay limit.`,
+          )
+          return false
+        }
       }
 
       const supportsDirect =
         typeof RTCPeerConnection === 'function' && typeof RTCDataChannel === 'function'
-      const fileSize = payload.kind === 'FILE' ? payload.file.size : undefined
+      const fileSize =
+        payload.kind === 'FILE'
+          ? payload.files.reduce((sum, file) => sum + file.size, 0)
+          : undefined
       const { direct, relay } = partitionTargets(targets, {
         supportsDirect,
         maxDirectFileBytes: config.maxDirectFileBytes,
@@ -498,11 +578,13 @@ export function useBeam() {
         transferId: null,
         kind: payload.kind,
         text: payload.kind === 'TEXT' ? payload.text : undefined,
-        fileName: payload.kind === 'FILE' ? payload.file.name : undefined,
-        sizeBytes: payload.kind === 'FILE' ? payload.file.size : undefined,
-        contentType:
+        files:
           payload.kind === 'FILE'
-            ? payload.file.type || 'application/octet-stream'
+            ? payload.files.map((file) => ({
+                fileName: file.name,
+                sizeBytes: file.size,
+                contentType: file.type || 'application/octet-stream',
+              }))
             : undefined,
         createdAt,
         targets: targets.map((device) => ({
@@ -573,7 +655,7 @@ export function useBeam() {
         if (payload.kind === 'TEXT') {
           return api.createText(payload.text, deviceIds)
         }
-        return api.createFile(payload.file, deviceIds, (fraction) => {
+        return api.createFiles(payload.files, deviceIds, (fraction) => {
           patchTargets(deviceIds, (target) => ({ ...target, progress: fraction }))
         })
       }
@@ -613,12 +695,14 @@ export function useBeam() {
                 senderName: currentSession.name,
                 type: 'FILE' as const,
                 createdAt,
-                fileName: payload.file.name,
-                sizeBytes: payload.file.size,
-                contentType: payload.file.type || 'application/octet-stream',
+                files: payload.files.map((file) => ({
+                  fileName: file.name,
+                  sizeBytes: file.size,
+                  contentType: file.type || 'application/octet-stream',
+                })),
               }
-        const data: { text?: string; file?: File } =
-          payload.kind === 'TEXT' ? { text: payload.text } : { file: payload.file }
+        const data: { text?: string; files?: File[] } =
+          payload.kind === 'TEXT' ? { text: payload.text } : { files: payload.files }
         patchTargets([device.id], (target) => ({ ...target, status: 'connecting', progress: 0 }))
         let ok = false
         try {
@@ -719,7 +803,11 @@ export function useBeam() {
       } else {
         notify(
           'ok',
-          payload.kind === 'TEXT' ? 'Note dispatched.' : `${payload.file.name} dispatched.`,
+          payload.kind === 'TEXT'
+            ? 'Note dispatched.'
+            : payload.files.length === 1
+              ? `${payload.files[0].name} dispatched.`
+              : `${payload.files.length} files dispatched.`,
         )
       }
       return true

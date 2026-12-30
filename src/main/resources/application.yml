@@ -50,6 +50,8 @@ app:
   transfer:
     ttl: ${APP_TRANSFER_TTL:24h}
     max-file-size: ${APP_MAX_FILE_SIZE:2GB}
+    max-total-size: ${APP_MAX_TOTAL_SIZE:2050MB}
+    max-files: ${APP_MAX_FILES_PER_TRANSFER:10}
     max-text-length: 200000
     max-targets: 32
     cleanup-interval-ms: 300000

@@ -190,12 +190,35 @@ Hibernate manages schema updates (`ddl-auto: update`, `open-in-view: false`, UTC
 | `sender_device_id` | `VARCHAR(64)` | Indexed (`idx_transfers_sender`) |
 | `type` | `VARCHAR(16)` | `TEXT` or `FILE` |
 | `text_content` | `VARCHAR(200000)` | Null for files; max 200,000 chars |
-| `file_name` | `VARCHAR(255)` | Sanitized original filename (max 180 chars) |
-| `storage_key` | `VARCHAR(80)` | UUID filename on disk; null for text |
-| `size_bytes` | `BIGINT` | File byte length |
-| `content_type` | `VARCHAR(255)` | Validated MIME type (`application/octet-stream` fallback) |
+| `file_name` | `VARCHAR(255)` | Legacy mirror of the first file's sanitized name (max 180 chars) |
+| `storage_key` | `VARCHAR(80)` | Legacy mirror of the first file's UUID key, kept so pre-multi-file rows stay downloadable |
+| `size_bytes` | `BIGINT` | First file's byte length |
+| `content_type` | `VARCHAR(255)` | First file's validated MIME type (`application/octet-stream` fallback) |
 | `created_at` | `TIMESTAMP` | UTC instant |
 | `expires_at` | `TIMESTAMP` | `created_at + app.transfer.ttl` (24h default); indexed (`idx_transfers_expires_at`) |
+
+**Table `transfer_files`** (`TransferFile.java`, one row per attached file, ordered by `position`):
+
+| Column | Type / Length | Notes |
+| --- | --- | --- |
+| `id` (PK) | `VARCHAR(64)` | Server-generated UUID; used as `fileId` in download URLs |
+| `transfer_id` | `VARCHAR(64)` | Indexed (`idx_transfer_files_transfer`) |
+| `position` | `INT` | Zero-based order within the transfer |
+| `file_name` | `VARCHAR(255)` | Sanitized original filename |
+| `storage_key` | `VARCHAR(80)` | Distinct UUID filename on disk for this file |
+| `size_bytes` | `BIGINT` | File byte length |
+| `content_type` | `VARCHAR(255)` | Validated MIME type |
+
+**Table `transfer_downloads`** (`TransferDownload.java`, composite PK `(transfer_id, device_id, file_id)`):
+
+| Column | Type / Length | Notes |
+| --- | --- | --- |
+| `transfer_id` (PK) | `VARCHAR(64)` | Indexed (`idx_transfer_downloads_transfer`) |
+| `device_id` (PK) | `VARCHAR(64)` | Indexed (`idx_transfer_downloads_device`) |
+| `file_id` (PK) | `VARCHAR(64)` | Matches `transfer_files.id`, or `legacy` for pre-multi-file transfers |
+| `downloaded_at` | `TIMESTAMP` | When the recipient fetched that file |
+
+A recipient's `transfer_recipients` row flips to `DOWNLOADED` only once `transfer_downloads` covers every file of the transfer. Legacy single-file rows that have no `transfer_files` children are exposed as one synthetic file with id `legacy`, so old inbox items and old `/download` clients keep working without a data migration.
 
 **Table `transfer_recipients`** (`TransferRecipient.java`, composite PK `(transfer_id, device_id)`):
 
@@ -211,11 +234,12 @@ Hibernate manages schema updates (`ddl-auto: update`, `open-in-view: false`, UTC
 
 1. **Upload streaming (never buffered in heap)**:
    - Spring multipart config sets `file-size-threshold: 1MB`, `max-file-size: 2GB`, `max-request-size: 2050MB`, and Tomcat `max-swallow-size: -1` (so oversized uploads return clean JSON `413` instead of a connection reset).
-   - `TransferService.create()` validates recipients (non-empty, not self, registered in `DeviceRegistry`, max 32 targets) and filename/MIME type.
-   - `sanitizeFileName()` strips directory prefixes (`/` and `\`), strips control chars, rejects `.` and `..`, and truncates to 180 chars while preserving extensions up to 16 chars.
+   - `TransferController.create()` accepts one or more `files` multipart parts (plus the legacy singular `file` part, and both may be combined) and passes them to `TransferService.create()`.
+   - `TransferService.create()` validates recipients (non-empty, not self, registered in `DeviceRegistry`, max 32 targets), then for file transfers: at least one file (`FILE_REQUIRED`), at most `maxFiles` files (`TOO_MANY_FILES`, default 10), each at most `maxFileSize` (`FILE_TOO_LARGE`, 2 GB), and combined size at most `maxTotalSize` (`TRANSFER_TOO_LARGE`, 2050 MB). All files are validated before anything is written to disk.
+   - `sanitizeFileName()` strips directory prefixes (`/` and `\`), strips control chars, rejects `.` and `..`, and truncates to 180 chars while preserving extensions up to 16 chars. It is applied to every file.
    - `safeContentType()` only permits top-level types `application`, `text`, `image`, `audio`, `video`, `font`, `multipart` (≤ 255 chars), defaulting to `application/octet-stream`.
-   - `LocalFileStorage.store(InputStream)` generates a fresh UUID key, validates it against a strict UUID regex + `candidate.getParent().equals(root)` path-traversal check, and streams directly to disk via `Files.copy`. Partial writes are deleted on `IOException`.
-   - Metadata + recipient rows are saved inside a programmatic `TransactionTemplate`. If DB persistence fails, `storage.delete(storedKey)` cleans up the orphan file immediately.
+   - `LocalFileStorage.store(InputStream)` generates a fresh UUID key per file, validates it against a strict UUID regex + `candidate.getParent().equals(root)` path-traversal check, and streams directly to disk via `Files.copy`. Partial writes are deleted on `IOException`.
+   - If storing any file fails, files already written for that request are deleted. Metadata (`transfers` first-file mirror + one `transfer_files` row per file) and recipient rows are saved inside a programmatic `TransactionTemplate`. If DB persistence fails, every stored file is deleted immediately.
 2. **Initial status & push notification**:
    - Online recipients start in `NOTIFIED` and receive a push on `/user/{deviceId}/queue/incoming`.
    - Offline recipients start in `PENDING`.
@@ -224,10 +248,12 @@ Hibernate manages schema updates (`ddl-auto: update`, `open-in-view: false`, UTC
    - Returns all non-expired items for the caller, newest first.
    - Any `PENDING` row automatically transitions to `NOTIFIED` inside a transaction and emits a `TransferStatusEvent` to the sender on `/user/{senderId}/queue/status`.
 4. **Download & acknowledgement**:
-   - **Files (`GET /api/transfers/{id}/download`)**: verifies caller is sender or listed recipient (`403` otherwise), verifies not expired (`410 Gone`), verifies file exists on disk (`410 FILE_UNAVAILABLE`), marks the recipient's row `DOWNLOADED` and notifies the sender, then streams the file using `StreamingResponseBody` (`in.transferTo(outputStream)`).
-   - Response headers: `Content-Disposition: attachment; filename*=UTF-8''...`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, exact `Content-Length`.
+   - **Files (`GET /api/transfers/{id}/files/{fileId}/download`)**: verifies caller is sender or listed recipient (`403` otherwise), verifies not expired (`410 Gone`), verifies the file belongs to that transfer (`404 FILE_NOT_FOUND`), verifies it exists on disk (`410 FILE_UNAVAILABLE`), records a `transfer_downloads` receipt for the recipient, and only flips the recipient row to `DOWNLOADED` (notifying the sender) when every file of the transfer now has a receipt. Sender downloads never change recipient state.
+   - **Legacy alias (`GET /api/transfers/{id}/download`)**: kept for single-file clients; streams the first file of the transfer under the same receipt rules. Both endpoints return `X-Beam-Delivered: true|false` so the client knows whether that download completed the set.
+   - Response headers: `Content-Disposition: attachment; filename*=UTF-8''...`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, exact `Content-Length`. The body is streamed with `StreamingResponseBody` (`in.transferTo(outputStream)`).
    - **Security nuance**: `SecurityConfig` permits `DispatcherType.ASYNC` and `DispatcherType.ERROR` because `StreamingResponseBody` runs asynchronously on a Servlet async dispatch after the initial request was already authenticated; re-running auth on the async dispatch would fail after the response is committed.
    - **Notes (`POST /api/transfers/{id}/ack`)**: recipient-only endpoint called when the user copies a relay note; transitions row to `DOWNLOADED` and pushes status to the sender.
+   - **DTOs**: `TransferDto` and `InboxItemDto` expose `files: [{ id, fileName, sizeBytes, contentType }]`. The legacy flattened `fileName`, `sizeBytes`, and `contentType` fields are still populated from the first file for older clients.
 5. **Direct-to-relay fallback without double upload (`POST /api/transfers/{id}/recipients`)**:
    - `synchronized TransferService.addRecipients()` checks sender ownership, expiry, and `maxTargets` (32 total), deduplicates already-listed recipients (idempotent), appends new `TransferRecipient` rows, and notifies newly added online recipients.
    - This lets a mixed send upload a 2 GB file **once** for remote targets, and if a nearby WebRTC attempt fails 3 seconds later, simply attach that nearby device to the existing relay transfer.
@@ -255,7 +281,7 @@ The server acts strictly as a **gated signaling router** for WebRTC negotiation:
 
 | Job | Schedule (Default) | Initial Delay | Action |
 | --- | --- | --- | --- |
-| `cleanExpiredTransfers()` | Every 5 min (`300000 ms`) | 60 s | Queries `transfers.expires_at <= now`, deletes recipient rows & transfer row per transaction, deletes disk file, pushes `EXPIRED` status to each recipient and the sender |
+| `cleanExpiredTransfers()` | Every 5 min (`300000 ms`) | 60 s | Queries `transfers.expires_at <= now`, deletes download receipts, file rows, recipient rows and the transfer row per transaction, deletes every associated disk file, and pushes `EXPIRED` status to each recipient and the sender |
 | `cleanStaleDevices()` | Every 15 min (`900000 ms`) | 120 s | Removes offline devices whose `lastSeen < now - 7d` (`offlineRetention`), broadcasts `DEVICES_CHANGED` if any removed |
 
 ---
@@ -315,9 +341,9 @@ frontend/src/
 │   └── id.ts                Client UUID generation
 └── components/
     ├── DeviceBoard.tsx      Panel 01: live board with Nearby / Remote / Offline badges & multi-select
-    ├── DispatchPanel.tsx    Panel 02: Note / File mode toggle, drag-and-drop, Ctrl+Enter send
-    ├── Outbox.tsx           Panel 03: in-memory sent ledger (last 24 dispatches) with per-target badges/progress
-    ├── Inbox.tsx            Panel 04: received tray (merged relay + in-tab direct items)
+    ├── DispatchPanel.tsx    Panel 02: Note / Files mode toggle, multi-file drag-and-drop & accumulated file queue, Ctrl+Enter send
+    ├── Outbox.tsx           Panel 03: in-memory sent ledger (last 24 dispatches) with batch summary and per-target badges/progress
+    ├── Inbox.tsx            Panel 04: received tray (merged relay + in-tab direct items) with per-file and download-all actions
     ├── ConnectionLamp.tsx   Live / Connecting / Offline indicator
     ├── NoticeBar.tsx        5-second auto-dismissing toast bar
     ├── PanelHeading.tsx     Numbered panel header
@@ -339,17 +365,19 @@ frontend/src/
 
 When the user hits **Send**:
 
+Before partitioning, the composer and `dispatch()` validate file batches against server-advertised limits: at least one file, at most `maxFilesPerTransfer` (10), each file at most `maxRelayFileBytes` (2 GB), and combined size at most `maxTotalFileBytes` (2050 MB). The composer accumulates files across multiple picks and drops (deduplicated by name + size + last-modified), shows per-file chips with individual remove buttons, and computes the batch total live.
+
 1. **`partitionTargets()`** splits selected targets into two buckets:
-   - **`direct`**: `RTCPeerConnection` & `RTCDataChannel` exist in browser, target is `online`, target is `nearby`, not `self`, and (for files) `file.size <= maxDirectFileBytes` (1 GB).
-   - **`relay`**: everyone else (remote, offline, browser lacks WebRTC, or file between 1 GB and 2 GB).
+   - **`direct`**: `RTCPeerConnection` & `RTCDataChannel` exist in browser, target is `online`, target is `nearby`, not `self`, and (for files) the combined batch size is `<= maxDirectFileBytes` (1 GB).
+   - **`relay`**: everyone else (remote, offline, browser lacks WebRTC, or batch larger than 1 GB and up to 2 GB per file / 2050 MB total).
 2. **Concurrent execution**:
-   - If `relay` is non-empty, `uploadToRelay(relayIds)` starts immediately (`POST /api/transfers` via `fetch` for text or `XMLHttpRequest` for file upload progress).
-   - Simultaneously, `Promise.all(direct.map(attemptDirect))` starts an independent WebRTC peer connection to each nearby target.
+   - If `relay` is non-empty, `uploadToRelay(relayIds)` starts immediately (`POST /api/transfers` via `fetch` for text or `XMLHttpRequest` for a single multipart request carrying every file under repeated `files` parts, reporting combined upload progress).
+   - Simultaneously, `Promise.all(direct.map(attemptDirect))` starts an independent WebRTC peer connection to each nearby target, sending the entire batch on each channel.
 3. **Zero-duplicate-upload fallback**:
    - Collects `failedDirect` (any nearby target whose `PeerManager.send()` resolved `false`).
-   - **Case A — a relay transfer already succeeded** (`relayDto != null`): calls `POST /api/transfers/{relayDto.id}/recipients` with `failedIds`. The server attaches those devices to the already-uploaded file without uploading a second time.
-   - **Case B — no relay transfer exists yet (direct-only send) or the initial relay upload failed**: performs one relay upload (`POST /api/transfers`) for every target that did not succeed directly.
-4. Outbox tracks up to 24 dispatches in browser memory, updating per-target delivery state live as `onprogress`, WebRTC completion, and STOMP `/user/queue/status` events arrive.
+   - **Case A — a relay transfer already succeeded** (`relayDto != null`): calls `POST /api/transfers/{relayDto.id}/recipients` with `failedIds`. The server attaches those devices to the already-uploaded batch (all files included) without uploading a second time.
+   - **Case B — no relay transfer exists yet (direct-only send) or the initial relay upload failed**: performs one relay upload (`POST /api/transfers`) for every target that did not succeed directly, carrying the entire file batch.
+4. Outbox tracks up to 24 dispatches in browser memory, showing either the single filename or an "N files" summary with total size and the joined filenames. Delivery states update live as `onprogress`, WebRTC completion, and STOMP `/user/queue/status` events arrive.
 
 ### 3.5 WebRTC DataChannel Wire Protocol (`PeerManager.ts` + `protocol.ts`)
 
@@ -358,28 +386,32 @@ When the user hits **Send**:
 - **ICE buffering**: incoming `ice` candidates received before `setRemoteDescription` completes are queued in `pendingCandidates` and flushed immediately after `setRemoteDescription`.
 - **Frame types**:
   - **JSON string control frames**:
-    1. `meta`: `{ kind: "meta", transferId, senderName, type: "TEXT"|"FILE", createdAt, text?, fileName?, sizeBytes?, contentType? }`
-    2. `done`: `{ kind: "done", transferId }` (end of stream)
-    3. `ack`: `{ kind: "ack", transferId }` (receiver confirms receipt/Blob creation)
-    4. `cancel` / `error`: abort notification
-  - **Binary frames** (files only): raw `ArrayBuffer` slices of `chunkSize` (**64 KB** default).
+    1. `meta`: `{ kind: "meta", transferId, senderName, type: "TEXT"|"FILE", createdAt, text?, files?: [{ fileName, sizeBytes, contentType? }] }`. The receiver also accepts legacy single-file metadata (`fileName`, `sizeBytes`, `contentType`) and normalizes it to a one-file list.
+    2. `file`: `{ kind: "file", transferId, index }` — marks the start of the zero-based file `index`; the binary frames that follow belong to that file. The sender emits one `file` frame per file in order.
+    3. `done`: `{ kind: "done", transferId }` (end of stream, after all files)
+    4. `ack`: `{ kind: "ack", transferId }` (receiver confirms receipt/Blob creation for every file)
+    5. `cancel` / `error`: abort notification
+  - **Binary frames** (files only): raw `ArrayBuffer` slices of `chunkSize` (**64 KB** default), concatenated per file index by the receiver and sent back-to-back. Each file's assembled length is checked against its declared `sizeBytes`.
 - **Flow control / backpressure (`waitForDrain`)**:
   - Before sending each 64 KB chunk, if `channel.bufferedAmount >= 1 MB` (`HIGH_WATER`), the sender sets `channel.bufferedAmountLowThreshold = 256 KB` (`LOW_WATER`) and awaits the `bufferedamountlow` event. This prevents browser memory spikes on large transfers.
+  - Progress is reported as bytes sent across the whole batch divided by combined batch size; the receiver reports bytes received against `metaTotalBytes(meta)`.
 - **Timeouts**:
   - Sender connect timeout: `connectTimeoutMs` (**3,000 ms**). On expiry, resolves `false` and sends a STOMP `cancel` signal so the receiver tears down cleanly.
   - Sender post-`done` ack timeout: **30,000 ms**.
   - Receiver overall timeout: `max(10,000 ms, connectTimeoutMs × 4)` (**12,000 ms**).
 - **Receiver completion**:
-  - Enforces `receivedBytes <= maxReceiveBytes` (1 GB); sends `error` frame and aborts if exceeded.
-  - For files, builds `new Blob(chunks, { type: contentType })` and `URL.createObjectURL(blob)` in tab memory.
+  - Enforces combined `receivedBytes <= maxReceiveBytes` (1 GB); sends `error` frame and aborts if exceeded. Rejects `file` frames with an out-of-range index or metadata with malformed file entries.
+  - For each file in the batch, builds `new Blob(chunks[index], { type: contentType })` and `URL.createObjectURL(blob)` in tab memory, verifies the byte count, and hands the list of `{ fileName, sizeBytes, contentType, blobUrl }` to the inbox as a direct item. If assembly fails partway, already-created blob URLs are revoked.
   - Sends `ack`, waits 500 ms for the SCTP frame to flush, then closes channel and peer connection.
 
 ### 3.6 Streaming Downloads & PWA Capabilities
 
-- **Streaming file download (`BeamApi.download`)**:
-  - On Chromium browsers supporting the File System Access API (`window.showSaveFilePicker`), opens the save dialog immediately on click (preserving the user gesture), fetches `/api/transfers/{id}/download`, and pipes `response.body.pipeTo(writable)` straight to disk — handling multi-GB files without buffering the whole file in RAM.
-  - If the user cancels the save picker (`AbortError`), returns `false` so the item stays unacknowledged.
+- **Streaming file download (`BeamApi.download(transferId, fileId, fileName)`)**:
+  - Each relay file has its own "Download" button and its own request to `/api/transfers/{id}/files/{fileId}/download`. Inbox items with several relay files also show "Download all (N)", which loops over the remaining relay files one at a time and updates the received state only when the server reports `X-Beam-Delivered: true` on the last needed file.
+  - On Chromium browsers supporting the File System Access API (`window.showSaveFilePicker`), opens the save dialog immediately on click (preserving the user gesture), fetches the file, and pipes `response.body.pipeTo(writable)` straight to disk — handling multi-GB files without buffering the whole file in RAM.
+  - If the user cancels the save picker (`AbortError`), returns `{ saved: false }` so the item stays unacknowledged. A picker call blocked on later files in a "Download all" loop falls back to the blob path.
   - On Safari/Firefox/mobile browsers without `showSaveFilePicker`, falls back to `response.blob()` + synthetic `<a download>` click (revoking the object URL after 60 seconds).
+  - Direct (WebRTC) multi-file inbox items each expose their own `blobUrl` link; clicking one marks the direct item received.
 - **Web Share Target (`manifest.webmanifest` + `App.tsx`)**:
   - Declares `"share_target": { "action": "/", "method": "GET", "params": { "title": "title", "text": "text", "url": "url" } }`.
   - On mount, `App.tsx` reads `title`, `text`, `url` query parameters, joins them into the Note composer, clears the query string with `window.history.replaceState`, and focuses `#dispatch-text`.
@@ -435,22 +467,26 @@ sequenceDiagram
 
     S->>S: partitionTargets() → direct=[N], relay=[R]
     par Relay upload for remote target R
-        S->>API: POST /api/transfers (multipart file, recipientIds=[R])
-        API->>API: Stream file to /app/data/files/<uuid> & save H2 rows
-        API->>WS: Push TransferDto to /user/R/queue/incoming
-        API-->>S: 201 TransferDto(id=T1)
+        S->>API: POST /api/transfers (multipart, repeated files parts, recipientIds=[R])
+        API->>API: Stream each file to /app/data/files/<uuid> & save TransferFile rows
+        API->>WS: Push TransferDto (with files[]) to /user/R/queue/incoming
+        API-->>S: 201 TransferDto(id=T1, files=[F1,F2])
     and Direct WebRTC attempt for nearby target N
         S->>WS: /app/signal/N { type: "offer", transferId: D1 }
         WS->>N: /user/N/queue/signal (verified sameNetwork & online)
-        Note over S,N: Connect timeout (3s) or error/blocked firewall
+        Note over S,N: meta.files + file(index) frames + chunks, or timeout/error
         S->>WS: /app/signal/N { type: "cancel", transferId: D1 }
     end
-    Note over S: Fallback without re-uploading file!
+    Note over S: Fallback without re-uploading the batch!
     S->>API: POST /api/transfers/T1/recipients { deviceIds: [N] }
     API->>API: Append recipient row for N on existing transfer T1
-    API->>WS: Push TransferDto to /user/N/queue/incoming
+    API->>WS: Push TransferDto (same files[]) to /user/N/queue/incoming
     API-->>S: 200 Updated TransferDto(T1)
-    R->>API: GET /api/transfers/T1/download (streamed attachment)
+    loop Each file F1, F2 (or Download all)
+        R->>API: GET /api/transfers/T1/files/F1/download (streamed attachment)
+        API->>API: Record TransferDownload receipt for R + F1
+    end
+    Note over API: Last missing file covers all files → mark R DOWNLOADED
     API->>WS: Push DOWNLOADED status to /user/S/queue/status
 ```
 
@@ -526,8 +562,10 @@ No ACR admin password or service principal secret is stored anywhere on the VM:
 
 | Parameter | Default Value | Where Enforced |
 | --- | --- | --- |
-| Max relay file size | `2 GB` (`2050 MB` request) | Nginx, Spring multipart, `TransferService`, frontend |
-| Max direct WebRTC file size | `1 GB` (`1,073,741,824 B`) | `AppProperties`, `useBeam`, `PeerManager` |
+| Max relay file size | `2 GB` per file (`2050 MB` request) | Nginx, Spring multipart, `TransferService`, frontend |
+| Max files per transfer | `10` (`APP_MAX_FILES_PER_TRANSFER`) | `TransferService`, frontend composer |
+| Max combined relay transfer size | `2050 MB` (`APP_MAX_TOTAL_SIZE`) | `TransferService`, frontend composer, Spring multipart `max-request-size` |
+| Max direct WebRTC batch size | `1 GB` combined (`1,073,741,824 B`) | `AppProperties`, `useBeam`, `PeerManager` |
 | Max note length | `200,000` characters | `Transfer.textContent`, `TransferService`, frontend |
 | Max recipients per send | `32` devices | `TransferService`, frontend |
 | Max device name length | `32` characters | `DeviceService`, frontend |

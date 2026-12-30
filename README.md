@@ -2,7 +2,7 @@
 
 **One desk for every device. Direct when near, relayed when not.**
 
-Beam is a self-hosted sharing desk for your phones, laptops, and tablets. Open it on each device and every device appears on a live board. Send a note or any file to one device or several at once: nearby devices try a direct WebRTC transfer first, while remote or offline devices get it through the relay when they come back online.
+Beam is a self-hosted sharing desk for your phones, laptops, and tablets. Open it on each device and every device appears on a live board. Send a note or a batch of files to one device or several at once: nearby devices try a direct WebRTC transfer first, while remote or offline devices get it through the relay when they come back online.
 
 **Live instance:** [tekina-share.eastasia.cloudapp.azure.com](https://tekina-share.eastasia.cloudapp.azure.com)
 
@@ -32,9 +32,10 @@ Beam is a self-hosted sharing desk for your phones, laptops, and tablets. Open i
 ## Highlights
 
 - **Live device board.** Devices register without an account, get a generated name (`Quiet Orca`, `Frosty Gecko`), and appear or disappear in real time over STOMP.
-- **Mixed multi-target sends.** Send to one device or up to 32 at once, combining nearby, remote, and offline targets in a single dispatch. Notes support up to 200,000 characters; relay files up to 2 GB.
-- **Direct when possible, relay when needed.** Devices on the same network try a WebRTC data channel first (up to 1 GB per direct file). If the channel does not connect within 3 seconds, the transfer falls back to the relay without uploading twice.
-- **Delivery you can see.** The sender gets per-target states: `connecting`, `uploading`, `ready`, `received`, `expired`, or `failed`. Downloads and copy actions acknowledge delivery.
+- **Multiple files in one dispatch.** Attach up to 10 files at once (add more by dragging or picking again, remove individual files before sending). Notes support up to 200,000 characters; each relay file can be up to 2 GB with a 2050 MB combined limit per transfer.
+- **Mixed multi-target sends.** Send to one device or up to 32 at once, combining nearby, remote, and offline targets in a single dispatch. Every file in the batch travels together.
+- **Direct when possible, relay when needed.** Devices on the same network try a WebRTC data channel first (up to 1 GB combined per direct dispatch). If the channel does not connect within 3 seconds, the transfer falls back to the relay without uploading twice.
+- **Delivery you can see.** The sender gets per-target states: `connecting`, `uploading`, `ready`, `received`, `expired`, or `failed`. A relay file batch is marked received once every file has been downloaded; notes are acknowledged when copied.
 - **Nearby without storing IPs.** The server groups clients by subnet prefix (IPv4 `/24`, IPv6 `/64` by default) and hashes the prefix into an opaque key. Raw client IPs are never stored, returned, or logged. Loopback counts as nearby to private-network clients.
 - **Installable PWA.** Web app manifest, generated icons, app-shell offline cache, and a share target for title/text/URL shares. Dark mode is built in.
 - **One stateful instance.** Presence and signaling live in memory; the H2 database and relay files live on local disk. No Redis, message broker, or external database is required.
@@ -148,7 +149,9 @@ Every setting has a development default. Environment variables override `src/mai
 | `APP_TOKEN_SECRET` | ephemeral per start | HMAC key for device tokens; set a stable value in any real deployment |
 | `APP_STORAGE_PATH` | `./data/files` | Relay file directory |
 | `APP_TRANSFER_TTL` | `24h` | Relay lifetime after creation |
-| `APP_MAX_FILE_SIZE` | `2GB` | Relay upload limit |
+| `APP_MAX_FILE_SIZE` | `2GB` | Per-file relay upload limit |
+| `APP_MAX_TOTAL_SIZE` | `2050MB` | Combined relay upload limit for one file transfer |
+| `APP_MAX_FILES_PER_TRANSFER` | `10` | Maximum number of files attached to one dispatch |
 | `APP_TRUST_FORWARDED_HEADERS` | `false` | Trust `X-Forwarded-For`; only enable behind a proxy you control |
 | `APP_NETWORK_IPV4_PREFIX_LENGTH` | `24` | IPv4 prefix used for nearby detection |
 | `APP_NETWORK_IPV6_PREFIX_LENGTH` | `64` | IPv6 prefix used for nearby detection |
@@ -194,11 +197,12 @@ All `/api` routes except registration require `Authorization: Bearer <device-tok
 | GET | `/api/devices` | Board snapshot with `online`, `nearby`, and `self` flags |
 | PATCH | `/api/devices/{id}` | Rename the current device |
 | GET | `/api/inbox` | List relay items addressed to this device |
-| POST | `/api/transfers` | Create a text or multipart file transfer |
+| POST | `/api/transfers` | Create a text or multipart file transfer; file transfers accept one or more `files` parts (the legacy singular `file` part still works) |
 | POST | `/api/transfers/{id}/recipients` | Add recipients to an existing relay transfer |
-| GET | `/api/transfers/{id}` | Sender view with per-recipient status |
+| GET | `/api/transfers/{id}` | Sender view with per-recipient status and the `files` list |
 | POST | `/api/transfers/{id}/ack` | Acknowledge a text item |
-| GET | `/api/transfers/{id}/download` | Stream a relay file as an attachment |
+| GET | `/api/transfers/{id}/files/{fileId}/download` | Stream one relay file as an attachment |
+| GET | `/api/transfers/{id}/download` | Legacy single-file alias that streams the first file |
 | GET | `/api/config/ice` | ICE servers and client limits |
 
 STOMP connects to `/ws` with an `Authorization` header on the `CONNECT` frame. Topics: `/topic/devices`, `/user/queue/incoming`, `/user/queue/status`, and `/user/queue/signal`; signaling publishes to `/app/signal/{targetDeviceId}`.
@@ -230,7 +234,7 @@ bun run test                     # frontend unit tests
 bun run build
 ```
 
-With a server running on `:8080` and Microsoft Edge installed, the browser smoke test drives two isolated contexts through presence, a direct note, a direct file, a forced direct failure with relay fallback, a relay download, and a copy acknowledgement:
+With a server running on `:8080` and Microsoft Edge installed, the browser smoke test drives two isolated contexts through presence, a direct note, a direct file, a forced direct failure with relay fallback, a relay download, a multi-file relay download-all, and a copy acknowledgement:
 
 ```powershell
 cd frontend
@@ -251,7 +255,8 @@ For another host, run the Docker image with a persistent `/app/data` volume, put
 
 - Presence and WebRTC signaling are in memory: one server instance, no horizontal scaling.
 - No TURN server. Devices behind symmetric NAT or restrictive firewalls fall back to the relay.
-- Uploads are single-request; there are no resumable or chunked uploads.
+- Uploads are single-request per dispatch; there are no resumable or chunked HTTP uploads.
+- Recipients download relay files individually or with "Download all" (one saved file at a time); browsers may prompt for each file's save location.
 - Direct transfers and their blob URLs live only in the receiving tab, and the browser's sent history is in memory; both clear on reload.
 - There is no end-to-end encryption at rest; the relay operator can read stored files.
 - The share target accepts title/text/URL over GET; file share targets are not wired up.

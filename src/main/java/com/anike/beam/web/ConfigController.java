@@ -28,6 +28,8 @@ public class ConfigController {
                 webrtc.getChunkSize(),
                 webrtc.getMaxDirectFileBytes(),
                 properties.getTransfer().getMaxFileSize().toBytes(),
+                properties.getTransfer().getMaxTotalSize().toBytes(),
+                properties.getTransfer().getMaxFiles(),
                 properties.getTransfer().getMaxTextLength(),
                 properties.getTransfer().getMaxTargets());
     }

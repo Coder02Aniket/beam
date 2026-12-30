@@ -5,11 +5,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.anike.beam.storage.FileStorage;
+import com.anike.beam.transfer.TransferFileRepository;
 import com.anike.beam.transfer.TransferRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -43,6 +45,9 @@ public abstract class AbstractBeamIntegrationTest {
 
     @Autowired
     protected TransferRepository transferRepository;
+
+    @Autowired
+    protected TransferFileRepository transferFileRepository;
 
     @Autowired
     protected FileStorage fileStorage;
@@ -104,6 +109,24 @@ public abstract class AbstractBeamIntegrationTest {
         }
         request.file(file);
         return mockMvc.perform(request.header(HttpHeaders.AUTHORIZATION, sender.bearer())).andReturn();
+    }
+
+    protected MvcResult postFiles(
+            TestDevice sender, List<MockMultipartFile> files, String... recipientIds)
+            throws Exception {
+        MockMultipartHttpServletRequestBuilder request = multipart("/api/transfers");
+        request.param("type", "FILE");
+        if (recipientIds != null && recipientIds.length > 0) {
+            request.param("recipientIds", recipientIds);
+        }
+        for (MockMultipartFile file : files) {
+            request.file(file);
+        }
+        return mockMvc.perform(request.header(HttpHeaders.AUTHORIZATION, sender.bearer())).andReturn();
+    }
+
+    protected static MockMultipartFile upload(String fileName, String contentType, byte[] content) {
+        return new MockMultipartFile("files", fileName, contentType, content);
     }
 
     protected JsonNode json(MvcResult result) throws Exception {

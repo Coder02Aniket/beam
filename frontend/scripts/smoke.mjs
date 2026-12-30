@@ -104,14 +104,20 @@ async function sendNote(page, text) {
   await page.locator('.btn--send').click()
 }
 
-async function sendFile(page, name, contents) {
-  await page.getByRole('button', { name: 'File', exact: true }).click()
-  await page.locator('#dispatch-file').setInputFiles({
-    name,
-    mimeType: 'text/plain',
-    buffer: Buffer.from(contents),
-  })
+async function sendFiles(page, files) {
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.locator('#dispatch-file').setInputFiles(
+    files.map(({ name, contents }) => ({
+      name,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(contents),
+    })),
+  )
   await page.locator('.btn--send').click()
+}
+
+async function sendFile(page, name, contents) {
+  await sendFiles(page, [{ name, contents }])
 }
 
 try {
@@ -146,7 +152,7 @@ try {
   await sendFile(pageA, directFile, 'direct file payload')
   const directFileInbox = pageB.locator('.inbox-item').filter({ hasText: directFile })
   await directFileInbox.locator('.transport--direct').waitFor({ timeout: 20_000 })
-  await directFileInbox.getByRole('link', { name: 'Save file' }).waitFor({ timeout: 20_000 })
+  await directFileInbox.getByRole('link', { name: `Save ${directFile}` }).waitFor({ timeout: 20_000 })
   await pageA
     .locator('.outbox-item')
     .filter({ hasText: directFile })
@@ -195,7 +201,7 @@ try {
     window.showSaveFilePicker = undefined
   })
   const downloadPromise = pageB.waitForEvent('download', { timeout: 20_000 })
-  await relayFileInbox.getByRole('button', { name: 'Download' }).click()
+  await relayFileInbox.getByRole('button', { name: `Download ${relayFile}` }).click()
   const download = await downloadPromise
   if (download.suggestedFilename() !== relayFile) {
     throw new Error(`unexpected download name: ${download.suggestedFilename()}`)
@@ -207,6 +213,43 @@ try {
     .locator('.delivery--received')
     .waitFor({ timeout: 15_000 })
   console.log('relay file downloaded and the sender saw the receipt')
+
+  step('Relay multi-file and download all')
+  await pageA.evaluate(() => {
+    window.__beamRealRtc = window.RTCPeerConnection
+    window.RTCPeerConnection = undefined
+  })
+  const multiOne = `beam-multi-one-${Date.now()}.txt`
+  const multiTwo = `beam-multi-two-${Date.now()}.txt`
+  await sendFiles(pageA, [
+    { name: multiOne, contents: 'first relay file payload' },
+    { name: multiTwo, contents: 'second relay file payload' },
+  ])
+  const multiInbox = pageB.locator('.inbox-item').filter({ hasText: multiTwo })
+  await multiInbox.locator('.transport--relay').waitFor({ timeout: 25_000 })
+  await pageA.evaluate(() => {
+    window.RTCPeerConnection = window.__beamRealRtc
+  })
+  const downloads = []
+  pageB.on('download', (item) => downloads.push(item.suggestedFilename()))
+  const downloadAll = multiInbox.getByRole('button', { name: 'Download all (2)' })
+  await downloadAll.click()
+  await waitFor(
+    async () => downloads.length === 2,
+    'both multi-file downloads to start',
+    20_000,
+  )
+  const names = [...downloads].sort()
+  if (names[0] !== [multiOne, multiTwo].sort()[0] || names[1] !== [multiOne, multiTwo].sort()[1]) {
+    throw new Error(`unexpected multi-file download names: ${downloads.join(', ')}`)
+  }
+  await multiInbox.locator('.received-stamp').waitFor({ timeout: 15_000 })
+  await pageA
+    .locator('.outbox-item')
+    .filter({ hasText: multiTwo })
+    .locator('.delivery--received')
+    .waitFor({ timeout: 15_000 })
+  console.log('multi-file relay transfer downloaded and receipt reached the sender')
 
   step('Copy a note acknowledges the sender')
   await fallbackInbox.getByRole('button', { name: 'Copy' }).click()

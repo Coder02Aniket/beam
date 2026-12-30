@@ -137,6 +137,7 @@ describe('deviceCondition and inbox sort', () => {
       transferId: 'a',
       senderName: 'A',
       kind: 'TEXT' as const,
+      files: [],
       createdAt: '2026-01-01T00:00:00Z',
       expiresAt: null,
       transport: 'RELAY' as const,

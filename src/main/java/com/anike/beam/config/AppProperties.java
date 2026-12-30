@@ -57,6 +57,8 @@ public class AppProperties {
     public static class Transfer {
         private Duration ttl = Duration.ofHours(24);
         private DataSize maxFileSize = DataSize.ofGigabytes(2);
+        private DataSize maxTotalSize = DataSize.ofMegabytes(2050);
+        private int maxFiles = 10;
         private int maxTextLength = 200_000;
         private int maxTargets = 32;
         private long cleanupIntervalMs = 300_000;
@@ -76,6 +78,22 @@ public class AppProperties {
 
         public void setMaxFileSize(DataSize maxFileSize) {
             this.maxFileSize = maxFileSize;
+        }
+
+        public DataSize getMaxTotalSize() {
+            return maxTotalSize;
+        }
+
+        public void setMaxTotalSize(DataSize maxTotalSize) {
+            this.maxTotalSize = maxTotalSize;
+        }
+
+        public int getMaxFiles() {
+            return maxFiles;
+        }
+
+        public void setMaxFiles(int maxFiles) {
+            this.maxFiles = maxFiles;
         }
 
         public int getMaxTextLength() {

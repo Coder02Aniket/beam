@@ -3,9 +3,14 @@ import {
   CONTROL_CANCEL,
   CONTROL_DONE,
   CONTROL_ERROR,
+  CONTROL_FILE,
   chunkRanges,
   encodeControl,
+  encodeFileStart,
+  expectedFileSizes,
   isControlFrame,
+  metaFiles,
+  metaTotalBytes,
   parseControl,
   type DirectMeta,
 } from './protocol'
@@ -18,16 +23,20 @@ export interface SignalEnvelope {
   fromName: string
 }
 
+export interface ReceivedDirectFile {
+  fileName: string
+  sizeBytes: number
+  contentType: string
+  blobUrl: string
+}
+
 export interface ReceivedDirect {
   transferId: string
   senderName: string
   type: 'TEXT' | 'FILE'
   text?: string
-  fileName?: string
-  sizeBytes?: number
-  contentType?: string
+  files?: ReceivedDirectFile[]
   createdAt: string
-  blobUrl?: string
 }
 
 interface Session {
@@ -43,8 +52,9 @@ interface Session {
   resolve: ((ok: boolean) => void) | null
   onProgress: ((fraction: number) => void) | null
   meta: DirectMeta | null
-  file?: File
-  chunks: ArrayBuffer[]
+  files: File[]
+  chunks: ArrayBuffer[][]
+  fileIndex: number
   receivedBytes: number
 }
 
@@ -87,7 +97,7 @@ export class PeerManager {
   async send(
     targetDeviceId: string,
     meta: Omit<DirectMeta, 'kind'>,
-    data: { text?: string; file?: File },
+    data: { text?: string; files?: File[] },
     onProgress?: (fraction: number) => void,
   ): Promise<boolean> {
     let session: Session
@@ -98,7 +108,7 @@ export class PeerManager {
     }
     session.onProgress = onProgress ?? null
     session.meta = { kind: 'meta', ...meta }
-    session.file = data.file
+    session.files = data.files ?? []
     const pc = session.pc
 
     try {
@@ -166,17 +176,26 @@ export class PeerManager {
     }
     try {
       channel.send(JSON.stringify(meta))
-      if (meta.type === 'FILE' && session.file) {
-        const total = session.file.size
-        for (const range of chunkRanges(total, this.options.chunkSize)) {
-          if (channel.readyState !== 'open') {
-            this.finish(session, false)
-            return
+      if (meta.type === 'FILE') {
+        const total = session.files.reduce((sum, file) => sum + file.size, 0)
+        let sentBytes = 0
+        for (let index = 0; index < session.files.length; index += 1) {
+          const file = session.files[index]
+          channel.send(encodeFileStart(meta.transferId, index))
+          for (const range of chunkRanges(file.size, this.options.chunkSize)) {
+            if (channel.readyState !== 'open') {
+              this.finish(session, false)
+              return
+            }
+            await waitForDrain(channel)
+            const buffer = await file.slice(range.start, range.end).arrayBuffer()
+            channel.send(buffer)
+            sentBytes += range.end - range.start
+            session.onProgress?.(total === 0 ? 1 : sentBytes / total)
           }
-          await waitForDrain(channel)
-          const buffer = await session.file.slice(range.start, range.end).arrayBuffer()
-          channel.send(buffer)
-          session.onProgress?.(range.end / total)
+        }
+        if (total === 0) {
+          session.onProgress?.(1)
         }
       }
       channel.send(encodeControl(CONTROL_DONE, meta.transferId))
@@ -297,7 +316,26 @@ export class PeerManager {
       if (frame.kind === 'meta' && frame.meta) {
         session.meta = frame.meta
         session.chunks = []
+        session.fileIndex = 0
         session.receivedBytes = 0
+      } else if (frame.kind === CONTROL_FILE) {
+        const meta = session.meta
+        const index = frame.index
+        if (
+          !meta ||
+          meta.type !== 'FILE' ||
+          typeof index !== 'number' ||
+          index < 0 ||
+          index >= expectedFileSizes(meta).length
+        ) {
+          this.sendError(session, 'Invalid file frame')
+          this.finish(session, false)
+          return
+        }
+        session.fileIndex = index
+        if (!session.chunks[index]) {
+          session.chunks[index] = []
+        }
       } else if (frame.kind === CONTROL_DONE) {
         this.completeReceive(session)
       } else if (frame.kind === CONTROL_CANCEL) {
@@ -312,19 +350,19 @@ export class PeerManager {
       if (!meta || meta.type !== 'FILE') {
         return
       }
-      const total = meta.sizeBytes ?? 0
       if (session.receivedBytes + data.byteLength > this.options.maxReceiveBytes) {
-        try {
-          session.channel?.send(encodeControl(CONTROL_ERROR, session.transferId, 'File too large for this device'))
-        } catch {
-          // Peer already closed.
-        }
+        this.sendError(session, 'Files too large for this device')
         this.finish(session, false)
         return
       }
-      session.chunks.push(data)
+      const current = session.chunks[session.fileIndex] ?? (session.chunks[session.fileIndex] = [])
+      current.push(data)
       session.receivedBytes += data.byteLength
-      this.options.onReceiveProgress?.(session.transferId, session.receivedBytes, total)
+      this.options.onReceiveProgress?.(
+        session.transferId,
+        session.receivedBytes,
+        metaTotalBytes(meta),
+      )
     }
   }
 
@@ -344,24 +382,59 @@ export class PeerManager {
           createdAt: meta.createdAt,
         })
       } else {
-        const contentType = meta.contentType || 'application/octet-stream'
-        const blob = new Blob(session.chunks, { type: contentType })
-        this.options.onReceive({
-          transferId: meta.transferId,
-          senderName: meta.senderName,
-          type: 'FILE',
-          fileName: meta.fileName,
-          sizeBytes: blob.size,
-          contentType,
-          createdAt: meta.createdAt,
-          blobUrl: URL.createObjectURL(blob),
-        })
+        const fileMetas = metaFiles(meta)
+        const expectedSizes = expectedFileSizes(meta)
+        if (fileMetas.length === 0 || fileMetas.length !== expectedSizes.length) {
+          this.finish(session, false)
+          return
+        }
+        const blobUrls: string[] = []
+        try {
+          const received: ReceivedDirectFile[] = fileMetas.map((fileMeta, index) => {
+            const chunks = session.chunks[index] ?? []
+            const bytes = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+            const expected = expectedSizes[index]
+            if (expected != null && bytes !== expected) {
+              throw new Error('File length mismatch')
+            }
+            const contentType = fileMeta.contentType || 'application/octet-stream'
+            const blob = new Blob(chunks, { type: contentType })
+            const blobUrl = URL.createObjectURL(blob)
+            blobUrls.push(blobUrl)
+            return {
+              fileName: fileMeta.fileName,
+              sizeBytes: blob.size,
+              contentType,
+              blobUrl,
+            }
+          })
+          this.options.onReceive({
+            transferId: meta.transferId,
+            senderName: meta.senderName,
+            type: 'FILE',
+            files: received,
+            createdAt: meta.createdAt,
+          })
+        } catch (error) {
+          for (const url of blobUrls) {
+            URL.revokeObjectURL(url)
+          }
+          throw error
+        }
       }
       session.channel?.send(encodeControl(CONTROL_ACK, session.transferId))
       // Give the ack a moment to flush before tearing the channel down.
       session.ackTimer = window.setTimeout(() => this.finish(session, true), 500)
     } catch {
       this.finish(session, false)
+    }
+  }
+
+  private sendError(session: Session, message: string): void {
+    try {
+      session.channel?.send(encodeControl(CONTROL_ERROR, session.transferId, message))
+    } catch {
+      // Peer already closed.
     }
   }
 
@@ -382,10 +455,11 @@ export class PeerManager {
       resolve: null,
       onProgress: null,
       meta: null,
+      files: [],
       chunks: [],
+      fileIndex: 0,
       receivedBytes: 0,
-      file: undefined,
-    } as Session
+    }
     pc.onicecandidate = (event) => {
       if (event.candidate) {
         this.options.sendSignal(peerId, {

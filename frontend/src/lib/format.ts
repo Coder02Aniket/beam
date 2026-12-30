@@ -15,6 +15,10 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`
 }
 
+export function totalBytes(files: ReadonlyArray<{ sizeBytes: number }>): number {
+  return files.reduce((sum, file) => sum + file.sizeBytes, 0)
+}
+
 export function formatClock(iso: string | null | undefined): string {
   if (!iso) {
     return '--:--'

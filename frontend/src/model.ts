@@ -28,14 +28,18 @@ export interface OutboxTarget {
 
 export type OutboxPhase = 'sending' | 'complete' | 'partial' | 'failed'
 
+export interface OutboxFile {
+  fileName: string
+  sizeBytes: number
+  contentType: string
+}
+
 export interface OutboxEntry {
   localId: string
   transferId: string | null
   kind: SendKind
   text?: string
-  fileName?: string
-  sizeBytes?: number
-  contentType?: string
+  files?: OutboxFile[]
   createdAt: string
   targets: OutboxTarget[]
   phase: OutboxPhase
@@ -44,22 +48,29 @@ export interface OutboxEntry {
 
 export type InboxState = 'ready' | 'received' | 'expired'
 
+export interface InboxFile {
+  /** Relay file id, or a local id for direct transfers. */
+  id: string
+  fileName: string
+  sizeBytes: number
+  contentType: string
+  /** Direct (WebRTC) transfers only: object URL for the received blob. */
+  blobUrl?: string
+}
+
 export interface InboxEntry {
   key: string
   transferId: string
   senderName: string
   kind: SendKind
   text?: string
-  fileName?: string
-  sizeBytes?: number
-  contentType?: string
+  files: InboxFile[]
   createdAt: string
   expiresAt: string | null
   transport: Transport
   status: InboxState
   /** True for peer-to-peer items that never reached the relay. */
   direct: boolean
-  blobUrl?: string
 }
 
 export type NoticeTone = 'ok' | 'error' | 'info'
