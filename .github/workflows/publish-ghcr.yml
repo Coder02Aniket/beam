@@ -28,6 +28,21 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for release tag on branch push
+        id: release_check
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        shell: bash
+        run: |
+          tag="$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          if [[ -n "$tag" ]]; then
+            echo "Release tag $tag points at this commit; skipping duplicate main publish."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Validate release tag
         if: github.ref_type == 'tag'
@@ -41,12 +56,15 @@ jobs:
           fi
 
       - name: Set up QEMU
+        if: steps.release_check.outputs.skip != 'true'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
+        if: steps.release_check.outputs.skip != 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
+        if: steps.release_check.outputs.skip != 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -55,6 +73,7 @@ jobs:
 
       - name: Extract image metadata
         id: meta
+        if: steps.release_check.outputs.skip != 'true'
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
@@ -67,11 +86,13 @@ jobs:
             org.opencontainers.image.description=Self-hosted device sharing with WebRTC direct transfer and relay fallback
 
       - name: Build and push image
+        if: steps.release_check.outputs.skip != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

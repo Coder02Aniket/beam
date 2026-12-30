@@ -104,7 +104,7 @@ git tag v1.2
 git push origin v1.2
 ```
 
-The workflow only runs for release tags in `v<major>.<minor>` form (no `v1.2.3` or plain `1.2`). It validates the tag, builds from that commit, and publishes image tags `1.2`, `latest`, and `sha-<short>`. The workflow does not edit files, commit, or push tags; releasing is done only by pushing the tag.
+The workflow only runs for release tags in `v<major>.<minor>` form (no `v1.2.3` or plain `1.2`). It validates the tag, builds from that commit, and publishes image tags `1.2`, `latest`, and `sha-<short>`. If the same commit is also pushed to `main`, the `main` run skips publishing so the tag run is the only build. The workflow does not edit files, commit, or push tags; releasing is done only by pushing the tag.
 
 ### Build from source with Docker
 

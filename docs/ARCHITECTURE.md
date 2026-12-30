@@ -509,6 +509,8 @@ sequenceDiagram
 - Triggers on pushes to `main`, tag pushes matching `v<major>.<minor>` (for example `v1.2`), or manual `workflow_dispatch` with no inputs.
 - Releases are tag-driven: push a Git tag such as `v1.2` on GitHub. A validation step rejects tags that are not exactly `v<major>.<minor>`.
 - Main pushes publish `latest` and `sha-<short>`. Tag pushes publish `<major>.<minor>`, `latest`, and `sha-<short>` from the tagged commit.
+- A branch push whose commit already has a matching release tag skips publishing, so pushing a release commit and its tag together produces one build instead of two concurrent builds that overwrite each other's tags.
+- Buildx provenance attestations are disabled (`provenance: false`) so GHCR does not list extra untagged attestation manifests alongside each image.
 - The workflow is read-only for the repository (`contents: read`, `packages: write`); it does not edit files, commit, or push tags.
 - Authenticates to `ghcr.io` with the ephemeral built-in `secrets.GITHUB_TOKEN` (`packages: write`).
 - Uses QEMU + Docker Buildx to build and push multi-architecture OCI images (`linux/amd64`, `linux/arm64`) to `ghcr.io/coder02aniket/beam`.
