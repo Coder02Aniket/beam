@@ -507,8 +507,10 @@ sequenceDiagram
 ### 5.2 GitHub Actions Public Image Publishing (`.github/workflows/publish-ghcr.yml`)
 
 - Triggers on pushes to `main`, `v*` tags, or manual `workflow_dispatch`.
+- `VERSION` (starting at `1.00`) is the single source of truth for the release tag; the workflow reads it at run time. `.github/scripts/release.mjs` computes `minor` (`1.00` → `1.01`, `1.99` → `2.00`) or `major` bumps, accepts an optional explicit newer version, and updates the README examples and tag table.
+- A manual release dispatch on `main` runs from the repository's own `GITHUB_TOKEN` with `contents: write` and `packages: write`: it commits `chore(release): <version>`, creates tag `v<version>`, pushes the commit and tag atomically, then builds and pushes the image in the same run. No personal access token is needed, and publishing does not depend on the pushed tag triggering a second workflow. `main` pushes and dispatches update the version tag, `latest`, and `sha-<short>`; `v<version>` tag pushes publish `<version>` and `sha-<short>` without moving `latest`.
 - Authenticates to `ghcr.io` with the ephemeral built-in `secrets.GITHUB_TOKEN` (`packages: write`).
-- Uses QEMU + Docker Buildx to build and push multi-architecture OCI images (`linux/amd64`, `linux/arm64`) to `ghcr.io/coder02aniket/beam` with tags `1.00`, `latest`, and `sha-<short>`.
+- Uses QEMU + Docker Buildx to build and push multi-architecture OCI images (`linux/amd64`, `linux/arm64`) to `ghcr.io/coder02aniket/beam`.
 - Uses GitHub Actions BuildKit cache (`type=gha,mode=max`).
 
 ---
