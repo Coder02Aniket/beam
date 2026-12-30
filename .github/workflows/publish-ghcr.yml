@@ -5,34 +5,19 @@ on:
     branches:
       - main
     tags:
-      - "v*"
+      - 'v[0-9]+.[0-9]+'
     paths-ignore:
       - "docs/**"
       - "**.md"
   workflow_dispatch:
-    inputs:
-      bump:
-        description: "Version bump before publishing"
-        type: choice
-        required: true
-        default: minor
-        options:
-          - minor
-          - major
-          - none
-      version:
-        description: "Optional explicit next version (for example 1.02); overrides bump and must be newer than VERSION"
-        type: string
-        required: false
-        default: ""
 
 permissions:
-  contents: write
+  contents: read
   packages: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   IMAGE_NAME: ghcr.io/coder02aniket/beam
@@ -43,50 +28,17 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Prepare release version
-        id: release
+      - name: Validate release tag
+        if: github.ref_type == 'tag'
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
-          BUMP: ${{ inputs.bump }}
-          INPUT_VERSION: ${{ inputs.version }}
+          TAG: ${{ github.ref_name }}
         run: |
-          set -euo pipefail
-
-          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" != "refs/heads/main" ]]; then
-            echo "::error::Run this workflow from the main branch."
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag \"$TAG\" must look like v<major>.<minor> (for example v1.2)."
             exit 1
           fi
-
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            node .github/scripts/release.mjs dispatch "$BUMP" "$INPUT_VERSION"
-          elif [[ "$REF_TYPE" == "tag" ]]; then
-            node .github/scripts/release.mjs tag "$REF_NAME"
-          else
-            node .github/scripts/release.mjs branch
-          fi
-
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]] && [[ -n "$(git status --porcelain -- VERSION README.md)" ]]; then
-            VERSION="$(tr -d '[:space:]' < VERSION)"
-            if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
-              echo "::error::Tag v${VERSION} already exists."
-              exit 1
-            fi
-
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add VERSION README.md
-            git commit -m "chore(release): ${VERSION}"
-            git tag -a "v${VERSION}" -m "Beam ${VERSION}"
-            git push --atomic origin HEAD:main "refs/tags/v${VERSION}"
-          fi
-
-          echo "short_sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -107,13 +59,12 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=${{ steps.release.outputs.version }}
-            type=raw,value=latest,enable=${{ steps.release.outputs.update_latest }}
-            type=raw,value=sha-${{ steps.release.outputs.short_sha }}
+            type=match,pattern=v(.*),group=1
+            type=raw,value=latest
+            type=sha,format=short
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.description=Self-hosted device sharing with WebRTC direct transfer and relay fallback
-            org.opencontainers.image.version=${{ steps.release.outputs.version }}
 
       - name: Build and push image
         uses: docker/build-push-action@v6

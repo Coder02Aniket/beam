@@ -73,7 +73,7 @@ For a deep dive into every backend service, protocol, frontend module, Docker st
 The image is public, so no registry login or token is required. Pull it:
 
 ```powershell
-docker pull ghcr.io/coder02aniket/beam:1.00
+docker pull ghcr.io/coder02aniket/beam:latest
 ```
 
 Run it:
@@ -82,33 +82,29 @@ Run it:
 docker run --rm --name beam -p 8080:8080 `
   -e APP_TOKEN_SECRET="replace-with-a-long-random-string" `
   -v beam-data:/app/data `
-  ghcr.io/coder02aniket/beam:1.00
+  ghcr.io/coder02aniket/beam:latest
 ```
 
 Open <http://localhost:8080>. On macOS or Linux, replace the PowerShell backticks with `\` line continuations.
 
 | Tag | Meaning |
 | --- | --- |
-| `1.00` | Current release tag; rebuilt on pushes to `main`, advanced by the release workflow |
-| `latest` | Newest build from `main` |
+| `1.2` (example) | Image tag published from Git tag `v1.2`; also publishes `latest` and `sha-<short>` |
+| `latest` | Newest build from `main` or a release tag |
 | `sha-<short>` | Immutable image for a specific commit |
 
 Images are built for `linux/amd64` and `linux/arm64` by GitHub Actions and published from [`.github/workflows/publish-ghcr.yml`](.github/workflows/publish-ghcr.yml). Browse published versions on the [GHCR package page](https://github.com/Coder02Aniket/beam/pkgs/container/beam).
 
-#### Publishing a new release tag
+#### Publishing a release tag
 
-[`VERSION`](VERSION) is the single source of truth for the GHCR release tag; the workflow reads it at run time, so no workflow edits are needed. Pushes to `main` rebuild that version along with `latest` and `sha-<short>`.
+Pushes to `main` publish `latest` and `sha-<short>`. To publish a versioned release, push a Git tag matching `v<major>.<minor>`, for example `v1.2`:
 
-To bump the release tag, open **Actions → Publish container image → Run workflow** on `main`:
+```powershell
+git tag v1.2
+git push origin v1.2
+```
 
-- `minor` (default) advances the tag, for example `1.00` → `1.01`; `1.99` rolls over to `2.00`.
-- `major` advances the leading number, for example `1.00` → `2.00`.
-- `none` republishes the current version.
-- An optional explicit `version` such as `1.02` overrides the bump and must be newer than `VERSION`.
-
-The workflow updates `VERSION` and the README examples and tag table, commits `chore(release): <version>`, tags the commit `v<version>`, pushes both to the repository, and builds and pushes the new version tag, `latest`, and `sha-<short>` in the same run. It uses the built-in `GITHUB_TOKEN` with `contents: write`, so no personal access token or extra secret is needed and the pushed tag does not need to trigger a second workflow. If `main` is protected, allow GitHub Actions to push to it or the release commit will be rejected.
-
-A manually pushed `v<version>` tag is also accepted when it points at a commit whose `VERSION` matches the tag; tag pushes publish `<version>` and `sha-<short>` without moving `latest`.
+The workflow only runs for release tags in `v<major>.<minor>` form (no `v1.2.3` or plain `1.2`). It validates the tag, builds from that commit, and publishes image tags `1.2`, `latest`, and `sha-<short>`. The workflow does not edit files, commit, or push tags; releasing is done only by pushing the tag.
 
 ### Build from source with Docker
 
